@@ -67,7 +67,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
   late final StrokeTileCache _tileCache;
   final Set<TileKey> _pendingTiles = {};
 
-  int _zoomBucket = 0;
+  int _zoomBucket = 4;
 
   bool get canUndo => _undoStack.isNotEmpty;
   bool get canRedo => _redoStack.isNotEmpty;
@@ -247,7 +247,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
       points: [firstPoint],
       colorHex: widget.selectedColorHex,
       lineWidth: isHighlighter ? math.max(widget.lineWidth * 3.2, 16.0) : widget.lineWidth,
-      toolType: isHighlighter ? 'highlighter' : 'pen',
+      toolType: isHighlighter ? 'highlighter' : (isPencil ? 'pencil' : 'pen'),
       timestamp: firstPoint.timestamp,
     );
 
@@ -375,7 +375,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
           updated.add(Stroke(
             id: (i == 0 && segments.length == 1)
                 ? stroke.id
-                : '_',
+                : '${stroke.id}_seg_$i',
             points: segments[i],
             colorHex: stroke.colorHex,
             lineWidth: stroke.lineWidth,
@@ -421,7 +421,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
   /// Renders one cache tile: all committed strokes overlapping the tile's world
   /// rect, tessellated and drawn into an offscreen [ui.Image].
   Future<ui.Image> _rasterizeTile(TileKey key) async {
-    final scale = key.zoomBucket <= 0 ? 1.0 : key.zoomBucket.toDouble();
+    final scale = (key.zoomBucket / 2.0).clamp(1.0, 3.0);
     final tileLogical = kTileSize.toDouble();
     final worldRect = Rect.fromLTWH(
       key.tileX * tileLogical,
@@ -440,20 +440,39 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
 
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
-    final tileRect = Rect.fromLTWH(0, 0, tileLogical, tileLogical);
     canvas.save();
-    canvas.clipRect(tileRect);
+    canvas.clipRect(
+      Rect.fromLTWH(0, 0, imageSize.toDouble(), imageSize.toDouble()),
+    );
     canvas.scale(scale);
     canvas.translate(-worldRect.left, -worldRect.top);
 
     final solidPaint = Paint()..isAntiAlias = true;
+    Paint? grainPaint;
+    final shader = _grainShader;
+    if (shader != null) {
+      shader
+        ..setFloat(0, -worldRect.left * scale)
+        ..setFloat(1, -worldRect.top * scale)
+        ..setFloat(2, scale)
+        ..setFloat(3, 1.0)
+        ..setFloat(4, 0.85);
+      grainPaint = Paint()
+        ..isAntiAlias = true
+        ..shader = shader;
+    }
+
     for (final stroke in strokes) {
       final isHighlighter = stroke.toolType.toLowerCase() == 'highlighter';
-      final paint = solidPaint
-        ..color = _parseStrokeColor(stroke.colorHex)
-          .withValues(alpha: isHighlighter ? 0.35 : 1.0);
       final vertices = StrokeTessellator.tessellateSingle(stroke);
-      if (vertices != null) {
+      if (vertices == null) continue;
+
+      if (stroke.hasTiltShading && grainPaint != null) {
+        canvas.drawVertices(vertices, BlendMode.modulate, grainPaint);
+      } else {
+        final paint = solidPaint
+          ..color = _parseStrokeColor(stroke.colorHex)
+              .withValues(alpha: isHighlighter ? 0.35 : 1.0);
         canvas.drawVertices(vertices, BlendMode.srcOver, paint);
       }
     }

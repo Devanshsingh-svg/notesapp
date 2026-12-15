@@ -101,7 +101,7 @@ class CanvasRenderer extends CustomPainter {
         ..shader = shader;
     }
 
-    _drawCachedTiles(canvas, solidPaint, grainPaint, visibleWorld);
+    _drawCachedTiles(canvas, solidPaint, visibleWorld);
 
     // ---- Layer 3: Incremental active stroke ----
     if (vertices != null) {
@@ -159,13 +159,14 @@ class CanvasRenderer extends CustomPainter {
   void _drawCachedTiles(
     Canvas canvas,
     Paint solidPaint,
-    ui.Paint? grainPaint,
     ui.Rect visibleWorld,
   ) {
     final tx0 = StrokeTileCache.tileCoord(visibleWorld.left);
     final ty0 = StrokeTileCache.tileCoord(visibleWorld.top);
     final tx1 = StrokeTileCache.tileCoord(visibleWorld.right);
     final ty1 = StrokeTileCache.tileCoord(visibleWorld.bottom);
+
+    solidPaint.blendMode = BlendMode.srcOver;
 
     for (var ty = ty0; ty <= ty1; ty++) {
       for (var tx = tx0; tx <= tx1; tx++) {
@@ -185,16 +186,13 @@ class CanvasRenderer extends CustomPainter {
           kTileSize.toDouble(),
         );
 
-        final targetPaint = grainPaint ?? solidPaint;
-        final blend = grainPaint != null ? BlendMode.modulate : BlendMode.srcOver;
-
         canvas.drawImageRect(
           image,
           ui.Rect.fromLTWH(
             0, 0, image.width.toDouble(), image.height.toDouble(),
           ),
           tileWorld,
-          targetPaint..blendMode = blend,
+          solidPaint,
         );
       }
     }

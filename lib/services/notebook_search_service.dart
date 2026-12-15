@@ -34,7 +34,21 @@ class NotebookSearchService {
     _db = await openDatabase(
       dbPath,
       version: 1,
-      onCreate: (db, version) async {
+      onOpen: (db) async {
+        final ftsRows = await db.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name='page_search_fts'",
+        );
+        if (ftsRows.isNotEmpty) {
+          _ftsAvailable = true;
+          return;
+        }
+        final fallbackRows = await db.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name='page_search_fallback'",
+        );
+        if (fallbackRows.isNotEmpty) {
+          _ftsAvailable = false;
+          return;
+        }
         try {
           await db.execute('''
             CREATE VIRTUAL TABLE page_search_fts USING fts5(
@@ -46,10 +60,11 @@ class NotebookSearchService {
               tokenize='porter unicode61'
             );
           ''');
+          _ftsAvailable = true;
         } catch (_) {
           _ftsAvailable = false;
           await db.execute('''
-            CREATE TABLE page_search_fallback (
+            CREATE TABLE IF NOT EXISTS page_search_fallback (
               notebook_id TEXT,
               page_id TEXT PRIMARY KEY,
               page_index INTEGER,

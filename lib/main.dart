@@ -101,7 +101,7 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
     }
 
     _notebook = Notebook(
-      id: 'nb_',
+      id: 'nb_${DateTime.now().millisecondsSinceEpoch}',
       title: 'Lecture & Study Notes',
       creationDate: DateTime.now(),
       modificationDate: DateTime.now(),
@@ -175,7 +175,7 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
     setState(() {
       _notebook.pages.add(
         NotePage(
-          id: 'page_',
+          id: 'page_${DateTime.now().microsecondsSinceEpoch}',
           pageIndex: newIdx,
           paperConfig: _activePage.paperConfig.copyWith(),
           strokes: [],
@@ -192,11 +192,11 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
         .asMap()
         .entries
         .map((e) => e.value.cloneWithNewId(
-            '_copy_'))
+            '${e.value.id}_copy_${e.key}'))
         .toList();
 
     final copy = NotePage(
-      id: 'page_',
+      id: 'page_${DateTime.now().microsecondsSinceEpoch}',
       pageIndex: index + 1,
       paperConfig: source.paperConfig.copyWith(),
       strokes: clonedStrokes,
@@ -241,15 +241,15 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
           behavior: SnackBarBehavior.floating,
           content: Text(
             text.isEmpty
-                ? 'No handwriting detected on Page '
-                : 'Indexed OCR: "\"',
+                ? 'No handwriting detected on Page ${_activePageIndex + 1}'
+                : 'Indexed OCR: "$text"',
           ),
         ),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('OCR error: ')),
+        SnackBar(content: Text('OCR error: $e')),
       );
     } finally {
       if (mounted) setState(() => _isRunningOcr = false);
@@ -301,9 +301,9 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                             final hit = hits[idx];
                             return ListTile(
                               leading: CircleAvatar(
-                                child: Text(''),
+                                child: Text('${hit.pageIndex + 1}'),
                               ),
-                              title: Text('Page '),
+                              title: Text('Page ${hit.pageIndex + 1}'),
                               subtitle: Text(
                                 hit.snippet.isEmpty
                                     ? hit.notebookTitle
@@ -446,7 +446,7 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Export error: ')),
+        SnackBar(content: Text('Export error: $e')),
       );
     }
   }
@@ -462,13 +462,13 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
         await _saveNotebook();
         _canvasKey.currentState?.refreshFromModel();
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Imported "\"')),
+          SnackBar(content: Text('Imported "${imported.title}"')),
         );
       }
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Import error: ')),
+        SnackBar(content: Text('Import error: $e')),
       );
     }
   }
@@ -499,15 +499,15 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final page = _activePage;
-    final canUndo = _canvasKey.currentState?.canUndo ?? false;
-    final canRedo = _canvasKey.currentState?.canRedo ?? false;
-
     if (_isLoading) {
       return const Scaffold(
         body: Center(child: CircularProgressIndicator()),
       );
     }
+
+    final page = _activePage;
+    final canUndo = _canvasKey.currentState?.canUndo ?? false;
+    final canRedo = _canvasKey.currentState?.canRedo ?? false;
 
     return Scaffold(
       key: _scaffoldKey,
@@ -541,102 +541,117 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
               ),
             ),
 
-            // 1. TOP-LEFT COLLANOTE NAVIGATION PILL (Pages + Title + Undo/Redo)
+            // 1 & 2. TOP BAR PILLS (Responsive: never overlap on narrow screens)
             Positioned(
               top: 10,
               left: 12,
-              child: _glassPill(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Page Thumbnails',
-                      onPressed: () => _scaffoldKey.currentState?.openDrawer(),
-                      icon: const Icon(Icons.grid_view_rounded, size: 20),
-                    ),
-                    InkWell(
-                      onTap: _renameNotebookDialog,
-                      borderRadius: BorderRadius.circular(12),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                        child: Row(
-                          children: [
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 135),
-                              child: Text(
-                                _notebook.title,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 13.5,
-                                  color: Color(0xFF0F172A),
+              right: 12,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Flexible(
+                    child: _glassPill(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: 'Page Thumbnails',
+                            onPressed: () =>
+                                _scaffoldKey.currentState?.openDrawer(),
+                            icon: const Icon(Icons.grid_view_rounded, size: 20),
+                          ),
+                          Flexible(
+                            child: InkWell(
+                              onTap: _renameNotebookDialog,
+                              borderRadius: BorderRadius.circular(12),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 4),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Flexible(
+                                      child: ConstrainedBox(
+                                        constraints:
+                                            const BoxConstraints(maxWidth: 135),
+                                        child: Text(
+                                          _notebook.title,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 13.5,
+                                            color: Color(0xFF0F172A),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const Icon(Icons.keyboard_arrow_down,
+                                        size: 16),
+                                  ],
                                 ),
                               ),
                             ),
-                            const Icon(Icons.keyboard_arrow_down, size: 16),
-                          ],
-                        ),
+                          ),
+                          Container(
+                            height: 18,
+                            width: 1,
+                            color: const Color(0xFFE2E8F0),
+                            margin: const EdgeInsets.symmetric(horizontal: 4),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: 'Undo',
+                            onPressed: canUndo
+                                ? () => _canvasKey.currentState?.undo()
+                                : null,
+                            icon: const Icon(Icons.undo_rounded, size: 20),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: 'Redo',
+                            onPressed: canRedo
+                                ? () => _canvasKey.currentState?.redo()
+                                : null,
+                            icon: const Icon(Icons.redo_rounded, size: 20),
+                          ),
+                        ],
                       ),
                     ),
-                    Container(
-                      height: 18,
-                      width: 1,
-                      color: const Color(0xFFE2E8F0),
-                      margin: const EdgeInsets.symmetric(horizontal: 4),
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Undo',
-                      onPressed:
-                          canUndo ? () => _canvasKey.currentState?.undo() : null,
-                      icon: const Icon(Icons.undo_rounded, size: 20),
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Redo',
-                      onPressed:
-                          canRedo ? () => _canvasKey.currentState?.redo() : null,
-                      icon: const Icon(Icons.redo_rounded, size: 20),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-            // 2. TOP-RIGHT UTILITY PILL (OCR, FTS5 Search, Paper Settings, .cnote Menu)
-            Positioned(
-              top: 10,
-              right: 12,
-              child: _glassPill(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Handwriting OCR Scan',
-                      onPressed: _isRunningOcr ? null : _runHandwritingOcr,
-                      icon: _isRunningOcr
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.document_scanner_outlined, size: 20),
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Search Notes (FTS5)',
-                      onPressed: _openFtsSearchDialog,
-                      icon: const Icon(Icons.search_rounded, size: 20),
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Paper Template & Stylus Mode',
-                      onPressed: _openPaperSettingsSheet,
-                      icon: const Icon(Icons.description_outlined, size: 20),
-                    ),
-                    PopupMenuButton<String>(
+                  ),
+                  const SizedBox(width: 8),
+                  _glassPill(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Handwriting OCR Scan',
+                          onPressed: _isRunningOcr ? null : _runHandwritingOcr,
+                          icon: _isRunningOcr
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.document_scanner_outlined,
+                                  size: 20),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Search Notes (FTS5)',
+                          onPressed: _openFtsSearchDialog,
+                          icon: const Icon(Icons.search_rounded, size: 20),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Paper Template & Stylus Mode',
+                          onPressed: _openPaperSettingsSheet,
+                          icon:
+                              const Icon(Icons.description_outlined, size: 20),
+                        ),
+                        PopupMenuButton<String>(
                       tooltip: 'Notebook Options',
                       icon: const Icon(Icons.more_horiz_rounded, size: 20),
                       onSelected: (val) {
@@ -683,6 +698,8 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                     ),
                   ],
                 ),
+              ),
+                ],
               ),
             ),
 
@@ -965,8 +982,7 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                   child: Text(
-                    '%'
-                    ,
+                    '${((_canvasKey.currentState?.zoom ?? 1.0) * 100).round()}%',
                     style: const TextStyle(
                       fontWeight: FontWeight.w600,
                       fontSize: 12.5,
