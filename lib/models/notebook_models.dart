@@ -173,11 +173,62 @@ class Stroke {
       );
 }
 
+class TextNoteBlock {
+  final String id;
+  String text;
+  double x;
+  double y;
+  String fontFamily;
+  double fontSize;
+  String colorHex;
+
+  TextNoteBlock({
+    required this.id,
+    required this.text,
+    required this.x,
+    required this.y,
+    this.fontFamily = 'sans-serif',
+    this.fontSize = 20.0,
+    this.colorHex = '#111827',
+  });
+
+  TextNoteBlock cloneWithNewId(String newId) => TextNoteBlock(
+        id: newId,
+        text: text,
+        x: x,
+        y: y,
+        fontFamily: fontFamily,
+        fontSize: fontSize,
+        colorHex: colorHex,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'text': text,
+        'x': x,
+        'y': y,
+        'fontFamily': fontFamily,
+        'fontSize': fontSize,
+        'colorHex': colorHex,
+      };
+
+  factory TextNoteBlock.fromJson(Map<String, dynamic> json) => TextNoteBlock(
+        id: json['id'] as String,
+        text: json['text'] as String? ?? '',
+        x: (json['x'] as num?)?.toDouble() ?? 0.0,
+        y: (json['y'] as num?)?.toDouble() ?? 0.0,
+        fontFamily: json['fontFamily'] as String? ?? 'sans-serif',
+        fontSize: (json['fontSize'] as num?)?.toDouble() ?? 20.0,
+        colorHex: json['colorHex'] as String? ?? '#111827',
+      );
+}
+
 class NotePage {
   final String id;
   int pageIndex;
   PaperConfig paperConfig;
   List<Stroke> strokes;
+  List<TextNoteBlock> textBlocks;
   String searchableText;
 
   NotePage({
@@ -185,14 +236,16 @@ class NotePage {
     required this.pageIndex,
     required this.paperConfig,
     required this.strokes,
+    List<TextNoteBlock>? textBlocks,
     this.searchableText = '',
-  });
+  }) : textBlocks = textBlocks ?? [];
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'pageIndex': pageIndex,
         'paperConfig': paperConfig.toJson(),
         'strokes': strokes.map((s) => s.toJson()).toList(),
+        'textBlocks': textBlocks.map((b) => b.toJson()).toList(),
         'searchableText': searchableText,
       };
 
@@ -204,6 +257,9 @@ class NotePage {
         ),
         strokes: (json['strokes'] as List<dynamic>? ?? [])
             .map((e) => Stroke.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        textBlocks: (json['textBlocks'] as List<dynamic>? ?? [])
+            .map((e) => TextNoteBlock.fromJson(e as Map<String, dynamic>))
             .toList(),
         searchableText: json['searchableText'] as String? ?? '',
       );

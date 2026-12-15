@@ -68,6 +68,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
   final Set<TileKey> _pendingTiles = {};
 
   int _zoomBucket = 4;
+  int _textRevision = 0;
 
   bool get canUndo => _undoStack.isNotEmpty;
   bool get canRedo => _redoStack.isNotEmpty;
@@ -203,11 +204,29 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     setState(() {});
   }
 
+  void applyOcrTextBlocks(
+    List<TextNoteBlock> blocks, {
+    bool replaceStrokes = true,
+  }) {
+    if (replaceStrokes && widget.page.strokes.isNotEmpty) {
+      _undoStack.add(List<Stroke>.from(widget.page.strokes));
+      _redoStack.clear();
+      widget.page.strokes = [];
+      _rebuildIndex();
+    }
+    widget.page.textBlocks.addAll(blocks);
+    _textRevision++;
+    widget.onHistoryChanged();
+    setState(() {});
+  }
+
   void clearPage() {
-    if (widget.page.strokes.isEmpty) return;
+    if (widget.page.strokes.isEmpty && widget.page.textBlocks.isEmpty) return;
     _undoStack.add(List<Stroke>.from(widget.page.strokes));
     _redoStack.clear();
     widget.page.strokes = [];
+    widget.page.textBlocks = [];
+    _textRevision++;
     _rebuildIndex();
     widget.onHistoryChanged();
     setState(() {});
@@ -342,6 +361,23 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
           final s = previous.firstWhere((p) => p.id == id);
           _markDirty(s.bounds);
         }
+      }
+      final beforeTextCount = widget.page.textBlocks.length;
+      widget.page.textBlocks.removeWhere((b) {
+        final lines = b.text.split('\n');
+        final maxCols = lines.fold<int>(1, (m, l) => math.max(m, l.length));
+        final approxRect = Rect.fromLTWH(
+          b.x,
+          b.y,
+          maxCols * b.fontSize * 0.65,
+          lines.length * b.fontSize * 1.35,
+        ).inflate(radius);
+        return approxRect.contains(worldPos);
+      });
+      if (widget.page.textBlocks.length != beforeTextCount) {
+        _textRevision++;
+        widget.onHistoryChanged();
+        setState(() {});
       }
       return;
     }
@@ -548,6 +584,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
             pageId: widget.page.id,
             zoomBucket: _zoomBucket,
             cacheRevision: _tileCache.rasterizeCount,
+            textBlocks: widget.page.textBlocks,
+            textRevision: _textRevision,
             grainShader: _grainShader,
             activeVertices: _activeVertices,
             activeIsTilted: _currentStroke?.hasTiltShading ?? false,

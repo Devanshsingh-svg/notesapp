@@ -30,6 +30,10 @@ class CanvasRenderer extends CustomPainter {
   /// completions trigger a repaint.
   final int cacheRevision;
 
+  /// Converted OCR text blocks rendered in world space with their chosen font.
+  final List<TextNoteBlock> textBlocks;
+  final int textRevision;
+
   /// Incremental stroke being drawn (null when idle).
   final ui.Vertices? activeVertices;
   final bool activeIsTilted;
@@ -54,6 +58,8 @@ class CanvasRenderer extends CustomPainter {
     required this.pageId,
     required this.zoomBucket,
     required this.cacheRevision,
+    this.textBlocks = const [],
+    this.textRevision = 0,
     this.activeVertices,
     this.activeIsTilted = false,
     this.grainShader,
@@ -106,6 +112,9 @@ class CanvasRenderer extends CustomPainter {
     }
 
     _drawCachedTiles(canvas, solidPaint, visibleWorld);
+
+    // ---- Layer 2.5: Converted OCR text blocks (in chosen font) ----
+    _drawTextBlocks(canvas);
 
     // ---- Layer 3: Incremental active stroke ----
     if (vertices != null) {
@@ -243,6 +252,25 @@ class CanvasRenderer extends CustomPainter {
     }
   }
 
+  void _drawTextBlocks(Canvas canvas) {
+    for (final block in textBlocks) {
+      if (block.text.isEmpty) continue;
+      final painter = TextPainter(
+        text: TextSpan(
+          text: block.text,
+          style: TextStyle(
+            fontFamily: block.fontFamily,
+            fontSize: block.fontSize,
+            color: _parseBg(block.colorHex),
+            height: 1.25,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      painter.paint(canvas, ui.Offset(block.x, block.y));
+    }
+  }
+
   Color _parseBg(String hex) {
     final clean = hex.replaceAll('#', '').trim();
     final rgb = int.tryParse(clean, radix: 16) ?? 0xFFFDFB;
@@ -258,6 +286,7 @@ class CanvasRenderer extends CustomPainter {
         oldDelegate.pageId != pageId ||
         oldDelegate.zoomBucket != zoomBucket ||
         oldDelegate.cacheRevision != cacheRevision ||
+        oldDelegate.textRevision != textRevision ||
         oldDelegate.activeVertices != activeVertices ||
         oldDelegate.activeIsTilted != activeIsTilted ||
         oldDelegate.eraserCursorWorld != eraserCursorWorld ||

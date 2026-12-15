@@ -195,11 +195,18 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
             '${e.value.id}_copy_${e.key}'))
         .toList();
 
+    final clonedTextBlocks = source.textBlocks
+        .asMap()
+        .entries
+        .map((e) => e.value.cloneWithNewId('${e.value.id}_copy_${e.key}'))
+        .toList();
+
     final copy = NotePage(
       id: 'page_${DateTime.now().microsecondsSinceEpoch}',
       pageIndex: index + 1,
       paperConfig: source.paperConfig.copyWith(),
       strokes: clonedStrokes,
+      textBlocks: clonedTextBlocks,
       searchableText: source.searchableText,
     );
 
@@ -232,20 +239,22 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
     if (_isRunningOcr) return;
     setState(() => _isRunningOcr = true);
     try {
-      final text = await HandwritingOcrService.instance
-          .recognizeAndIndexPage(_notebook, _activePage);
+      final result = await HandwritingOcrService.instance
+          .recognizePageWithBlocks(_notebook, _activePage);
       await _saveNotebook();
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          content: Text(
-            text.isEmpty
-                ? 'No handwriting detected on Page ${_activePageIndex + 1}'
-                : 'Indexed OCR: "$text"',
+      if (result.fullText.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(
+              'No handwriting detected on Page ${_activePageIndex + 1}',
+            ),
           ),
-        ),
-      );
+        );
+        return;
+      }
+      await _showOcrToFontDialog(result);
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -254,6 +263,135 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
     } finally {
       if (mounted) setState(() => _isRunningOcr = false);
     }
+  }
+
+  Future<void> _showOcrToFontDialog(OcrPageResult result) async {
+    const fontOptions = [
+      ('sans-serif', 'Clean Sans'),
+      ('serif', 'Classic Serif'),
+      ('monospace', 'Typewriter Mono'),
+      ('cursive', 'Script'),
+      ('sans-serif-condensed', 'Condensed'),
+    ];
+
+    final textCtrl = TextEditingController(text: result.fullText);
+    String selectedFont = fontOptions.first.$1;
+    double fontSize = 22.0;
+    bool replaceStrokes = true;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Handwriting to Text'),
+          content: SingleChildScrollView(
+            child: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: textCtrl,
+                    maxLines: 4,
+                    style: TextStyle(
+                      fontFamily: selectedFont,
+                      fontSize: fontSize.clamp(14.0, 26.0),
+                      color: _colorFromHex(_activeColorHex),
+                    ),
+                    decoration: const InputDecoration(
+                      labelText: 'Recognized text (editable)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  const Text(
+                    'Font Style',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final opt in fontOptions)
+                        ChoiceChip(
+                          label: Text(
+                            opt.$2,
+                            style: TextStyle(fontFamily: opt.$1),
+                          ),
+                          selected: selectedFont == opt.$1,
+                          onSelected: (_) =>
+                              setDialogState(() => selectedFont = opt.$1),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Text(
+                        'Size: ${fontSize.round()}',
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w600, fontSize: 13),
+                      ),
+                      Expanded(
+                        child: Slider(
+                          value: fontSize,
+                          min: 14,
+                          max: 42,
+                          onChanged: (v) => setDialogState(() => fontSize = v),
+                        ),
+                      ),
+                    ],
+                  ),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    value: replaceStrokes,
+                    title: const Text('Replace handwritten strokes'),
+                    onChanged: (v) =>
+                        setDialogState(() => replaceStrokes = v ?? true),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Keep Indexed Only'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final text = textCtrl.text.trim();
+                if (text.isEmpty) {
+                  Navigator.pop(ctx);
+                  return;
+                }
+                final origin = result.blocks.isNotEmpty
+                    ? result.blocks.first.worldRect.topLeft
+                    : result.strokesBounds.topLeft;
+                final block = TextNoteBlock(
+                  id: 'txt_${DateTime.now().microsecondsSinceEpoch}',
+                  text: text,
+                  x: origin.dx,
+                  y: origin.dy,
+                  fontFamily: selectedFont,
+                  fontSize: fontSize,
+                  colorHex: _activeColorHex,
+                );
+                _canvasKey.currentState?.applyOcrTextBlocks(
+                  [block],
+                  replaceStrokes: replaceStrokes,
+                );
+                Navigator.pop(ctx);
+              },
+              child: const Text('Convert to Text'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _openFtsSearchDialog() async {

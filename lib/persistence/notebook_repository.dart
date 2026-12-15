@@ -74,9 +74,39 @@ class NotebookRepository {
             FOREIGN KEY(stroke_id) REFERENCES strokes(id)
           );
         ''');
+        await db.execute('''
+          CREATE TABLE text_blocks (
+            id TEXT PRIMARY KEY,
+            page_id TEXT NOT NULL,
+            text TEXT NOT NULL,
+            x REAL NOT NULL,
+            y REAL NOT NULL,
+            font_family TEXT NOT NULL,
+            font_size REAL NOT NULL,
+            color_hex TEXT NOT NULL,
+            FOREIGN KEY(page_id) REFERENCES pages(id)
+          );
+        ''');
         await db.execute('CREATE INDEX idx_pages_notebook ON pages(notebook_id);');
         await db.execute('CREATE INDEX idx_strokes_page ON strokes(page_id);');
         await db.execute('CREATE INDEX idx_points_stroke ON stroke_points(stroke_id);');
+        await db.execute('CREATE INDEX idx_text_blocks_page ON text_blocks(page_id);');
+      },
+      onOpen: (db) async {
+        await db.execute('''
+          CREATE TABLE IF NOT EXISTS text_blocks (
+            id TEXT PRIMARY KEY,
+            page_id TEXT NOT NULL,
+            text TEXT NOT NULL,
+            x REAL NOT NULL,
+            y REAL NOT NULL,
+            font_family TEXT NOT NULL,
+            font_size REAL NOT NULL,
+            color_hex TEXT NOT NULL,
+            FOREIGN KEY(page_id) REFERENCES pages(id)
+          );
+        ''');
+        await db.execute('CREATE INDEX IF NOT EXISTS idx_text_blocks_page ON text_blocks(page_id);');
       },
     );
     return _db!;
@@ -140,6 +170,7 @@ class NotebookRepository {
       for (final page in pages) {
         await txn.delete('stroke_points', where: 'stroke_id IN (SELECT id FROM strokes WHERE page_id = ?)', whereArgs: [page['id']]);
         await txn.delete('strokes', where: 'page_id = ?', whereArgs: [page['id']]);
+        await txn.delete('text_blocks', where: 'page_id = ?', whereArgs: [page['id']]);
         await txn.delete('pages', where: 'id = ?', whereArgs: [page['id']]);
       }
       await txn.delete('notebooks', where: 'id = ?', whereArgs: [notebookId]);
@@ -170,10 +201,18 @@ class NotebookRepository {
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
-    await txn.delete('stroke_points', where: 'stroke_id IN (SELECT id FROM strokes WHERE page_id = ?)', whereArgs: [page.id]);
-    await txn.delete('strokes', where: 'page_id = ?', whereArgs: [page.id]);
-    for (final stroke in page.strokes) {
-      await txn.insert(
+    final strokesSnapshot = List<Stroke>.from(page.strokes);
+    final textBlocksSnapshot = List<TextNoteBlock>.from(page.textBlocks);
+
+    final batch = txn.batch();
+    batch.delete(
+      'stroke_points',
+      where: 'stroke_id IN (SELECT id FROM strokes WHERE page_id = ?)',
+      whereArgs: [page.id],
+    );
+    batch.delete('strokes', where: 'page_id = ?', whereArgs: [page.id]);
+    for (final stroke in strokesSnapshot) {
+      batch.insert(
         'strokes',
         {
           'id': stroke.id,
@@ -185,9 +224,10 @@ class NotebookRepository {
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
-      for (var i = 0; i < stroke.points.length; i++) {
-        final pt = stroke.points[i];
-        await txn.insert(
+      final pointsSnapshot = List<StrokePoint>.from(stroke.points);
+      for (var i = 0; i < pointsSnapshot.length; i++) {
+        final pt = pointsSnapshot[i];
+        batch.insert(
           'stroke_points',
           {
             'stroke_id': stroke.id,
@@ -202,6 +242,24 @@ class NotebookRepository {
         );
       }
     }
+    batch.delete('text_blocks', where: 'page_id = ?', whereArgs: [page.id]);
+    for (final block in textBlocksSnapshot) {
+      batch.insert(
+        'text_blocks',
+        {
+          'id': block.id,
+          'page_id': page.id,
+          'text': block.text,
+          'x': block.x,
+          'y': block.y,
+          'font_family': block.fontFamily,
+          'font_size': block.fontSize,
+          'color_hex': block.colorHex,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
   }
 
   Future<List<NotePage>> _loadPages(Database db, String notebookId) async {
@@ -215,6 +273,7 @@ class NotebookRepository {
     for (final row in pageRows) {
       final pageId = row['id'] as String;
       final strokes = await _loadStrokes(db, pageId);
+      final textBlocks = await _loadTextBlocks(db, pageId);
       pages.add(NotePage(
         id: pageId,
         pageIndex: row['page_index'] as int,
@@ -228,6 +287,7 @@ class NotebookRepository {
           backgroundColorHex: row['background_color_hex'] as String,
         ),
         strokes: strokes,
+        textBlocks: textBlocks,
         searchableText: row['searchable_text'] as String? ?? '',
       ));
     }
@@ -265,5 +325,20 @@ class NotebookRepository {
       ));
     }
     return strokes;
+  }
+
+  Future<List<TextNoteBlock>> _loadTextBlocks(Database db, String pageId) async {
+    final rows = await db.query('text_blocks', where: 'page_id = ?', whereArgs: [pageId]);
+    return rows
+        .map((r) => TextNoteBlock(
+              id: r['id'] as String,
+              text: r['text'] as String,
+              x: (r['x'] as num).toDouble(),
+              y: (r['y'] as num).toDouble(),
+              fontFamily: r['font_family'] as String,
+              fontSize: (r['font_size'] as num).toDouble(),
+              colorHex: r['color_hex'] as String,
+            ))
+        .toList();
   }
 }
