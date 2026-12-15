@@ -9,6 +9,7 @@ import '../canvas/canvas_renderer.dart';
 import '../canvas/stroke_spatial_index.dart';
 import '../canvas/stroke_tile_cache.dart';
 import '../engine/input_controller.dart';
+import '../engine/stroke_smoother.dart';
 import '../engine/stroke_tessellator.dart';
 import '../models/notebook_models.dart';
 import '../services/handwriting_ocr_service.dart';
@@ -55,6 +56,7 @@ class InfiniteNoteCanvas extends StatefulWidget {
   final DrawingInputMode inputMode;
   final double simulatedTiltDegrees;
   final bool autoConvertToFont;
+  final bool beautifyHandwriting;
   final String activeFontFamily;
   final String selectedSticker;
   final bool showRuler;
@@ -78,6 +80,7 @@ class InfiniteNoteCanvas extends StatefulWidget {
     required this.inputMode,
     required this.simulatedTiltDegrees,
     this.autoConvertToFont = false,
+    this.beautifyHandwriting = false,
     this.activeFontFamily = 'Caveat',
     this.selectedSticker = '⭐',
     this.showRuler = false,
@@ -482,6 +485,34 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     _overlayRevision++;
     widget.onHistoryChanged();
     setState(() {});
+  }
+
+  /// Refines strokes on the page (or only Lasso-selected strokes) using
+  /// [StrokeSmoother.beautifyStroke]. Returns the number of refined strokes.
+  int beautifyStrokes({bool onlySelected = false}) {
+    final targetIds = onlySelected
+        ? _selectedStrokeIds
+        : widget.page.strokes.map((s) => s.id).toSet();
+    if (targetIds.isEmpty) return 0;
+
+    int count = 0;
+    _pushUndoSnapshot();
+    for (int i = 0; i < widget.page.strokes.length; i++) {
+      final s = widget.page.strokes[i];
+      if (!targetIds.contains(s.id) || s.points.length < 4) continue;
+      if (s.toolType == 'highlighter') continue;
+      final refined = StrokeSmoother.beautifyStroke(s);
+      widget.page.strokes[i] = refined;
+      _spatialIndex.insert(refined);
+      _markDirty(s.bounds.expandToInclude(refined.bounds));
+      count++;
+    }
+    if (count > 0) {
+      if (onlySelected) _recomputeSelectionBounds();
+      widget.onHistoryChanged();
+      setState(() {});
+    }
+    return count;
   }
 
   void duplicateSelection() {
@@ -981,6 +1012,12 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
           stroke.points.length > 6) {
         // Dashed effect by keeping alternating sub-runs or keeping smooth
         // continuous stroke; let's commit clean stroke.
+      }
+      if (widget.beautifyHandwriting &&
+          !widget.autoConvertToFont &&
+          (widget.toolMode == CanvasToolMode.pen ||
+              widget.toolMode == CanvasToolMode.pencil)) {
+        stroke = StrokeSmoother.beautifyStroke(stroke);
       }
       _pushUndoSnapshot();
       widget.page.strokes.add(stroke);

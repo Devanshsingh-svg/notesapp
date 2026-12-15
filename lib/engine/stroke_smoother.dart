@@ -104,4 +104,116 @@ class StrokeSmoother {
     final delta = math.atan2(math.sin(b - a), math.cos(b - a));
     return a + delta * t;
   }
+
+  /// Refines raw handwriting points by removing hand/mouse jitter while
+  /// preserving sharp letter corners and adding subtle calligraphic taper.
+  static List<StrokePoint> beautifyPoints(List<StrokePoint> points) {
+    if (points.length < 4) return points;
+
+    // 1. Remove micro-jitter duplicates.
+    final deduped = <StrokePoint>[points.first];
+    for (int i = 1; i < points.length; i++) {
+      final prev = deduped.last;
+      final curr = points[i];
+      final dx = curr.x - prev.x;
+      final dy = curr.y - prev.y;
+      final d = math.sqrt(dx * dx + dy * dy);
+      if (d >= 1.5 || i == points.length - 1) {
+        deduped.add(curr);
+      }
+    }
+    if (deduped.length < 4) return smooth(deduped);
+
+    // 2. Corner-preserving Laplacian smoothing (2 passes).
+    var work = List<StrokePoint>.from(deduped);
+    for (int pass = 0; pass < 2; pass++) {
+      final next = <StrokePoint>[work.first];
+      for (int i = 1; i < work.length - 1; i++) {
+        final prev = work[i - 1];
+        final curr = work[i];
+        final nxt = work[i + 1];
+
+        final v1x = curr.x - prev.x;
+        final v1y = curr.y - prev.y;
+        final v2x = nxt.x - curr.x;
+        final v2y = nxt.y - curr.y;
+        final len1 = math.sqrt(v1x * v1x + v1y * v1y);
+        final len2 = math.sqrt(v2x * v2x + v2y * v2y);
+
+        // Preserve sharp corners (e.g. 'A', 'M', 't', '7')
+        double dotCos = 1.0;
+        if (len1 > 0.001 && len2 > 0.001) {
+          dotCos = ((v1x * v2x + v1y * v2y) / (len1 * len2)).clamp(-1.0, 1.0);
+        }
+        if (dotCos < 0.45) {
+          next.add(curr);
+          continue;
+        }
+
+        next.add(StrokePoint(
+          x: prev.x * 0.22 + curr.x * 0.56 + nxt.x * 0.22,
+          y: prev.y * 0.22 + curr.y * 0.56 + nxt.y * 0.22,
+          pressure: curr.pressure,
+          altitude: curr.altitude,
+          azimuth: curr.azimuth,
+          timestamp: curr.timestamp,
+        ));
+      }
+      next.add(work.last);
+      work = next;
+    }
+
+    // 3. Calligraphic pressure normalization: subtle downstroke emphasis & clean taper.
+    final n = work.length;
+    final styled = <StrokePoint>[];
+    for (int i = 0; i < n; i++) {
+      final curr = work[i];
+      final progress = i / math.max(n - 1, 1);
+      final edgeTaper = progress < 0.12
+          ? 0.58 + (progress / 0.12) * 0.42
+          : (progress > 0.88
+              ? 0.58 + ((1.0 - progress) / 0.12) * 0.42
+              : 1.0);
+
+      double dirFactor = 1.0;
+      if (i > 0 && i < n - 1) {
+        final dy = work[i + 1].y - work[i - 1].y;
+        final dx = work[i + 1].x - work[i - 1].x;
+        final dist = math.sqrt(dx * dx + dy * dy);
+        if (dist > 0.001) {
+          // Downstrokes (dy > 0) get slightly fuller ink; upstrokes slightly lighter.
+          dirFactor = 0.94 + (dy / dist) * 0.16;
+        }
+      }
+
+      final blendedPressure =
+          (curr.pressure * 0.35 + (dirFactor * edgeTaper) * 0.65)
+              .clamp(0.32, 1.15);
+
+      styled.add(StrokePoint(
+        x: curr.x,
+        y: curr.y,
+        pressure: blendedPressure,
+        altitude: curr.altitude,
+        azimuth: curr.azimuth,
+        timestamp: curr.timestamp,
+      ));
+    }
+
+    return smooth(styled, targetSegmentLength: 2.5);
+  }
+
+  /// Returns a new [Stroke] with beautified points, preserving metadata.
+  static Stroke beautifyStroke(Stroke stroke) {
+    if (stroke.points.length < 4) return stroke;
+    return Stroke(
+      id: stroke.id,
+      points: beautifyPoints(stroke.points),
+      colorHex: stroke.colorHex,
+      lineWidth: stroke.lineWidth,
+      toolType: stroke.toolType,
+      timestamp: stroke.timestamp,
+      audioOffsetMs: stroke.audioOffsetMs,
+    );
+  }
 }

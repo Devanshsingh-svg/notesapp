@@ -72,6 +72,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     ('DancingScript', 'Dancing Script'),
   ];
   bool _autoConvertToFont = false;
+  bool _beautifyHandwriting = false;
   String _activeFontFamily = 'Caveat';
 
   static const List<String> _stickerOptions = [
@@ -1001,6 +1002,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                 inputMode: _inputMode,
                 simulatedTiltDegrees: _simulatedTiltDegrees,
                 autoConvertToFont: _autoConvertToFont,
+                beautifyHandwriting: _beautifyHandwriting,
                 activeFontFamily: _activeFontFamily,
                 selectedSticker: _selectedSticker,
                 showRuler: _showRuler,
@@ -1676,6 +1678,31 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                   const SizedBox(width: 6),
                                   ActionChip(
                                     visualDensity: VisualDensity.compact,
+                                    avatar: const Icon(
+                                        Icons.auto_fix_high_rounded,
+                                        size: 16),
+                                    label: const Text('Beautify'),
+                                    onPressed: () {
+                                      final count = _canvasKey.currentState
+                                              ?.beautifyStrokes(
+                                                  onlySelected: true) ??
+                                          0;
+                                      if (mounted) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            behavior: SnackBarBehavior.floating,
+                                            content: Text(count > 0
+                                                ? 'Beautified $count stroke${count == 1 ? '' : 's'}'
+                                                : 'Select pen/pencil strokes to beautify'),
+                                          ),
+                                        );
+                                      }
+                                    },
+                                  ),
+                                  const SizedBox(width: 6),
+                                  ActionChip(
+                                    visualDensity: VisualDensity.compact,
                                     avatar: const Icon(Icons.text_fields,
                                         size: 16),
                                     label: const Text('OCR → Font'),
@@ -1831,6 +1858,59 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                               .warmupDigitalInk();
                                         }
                                       },
+                                    ),
+                                  ],
+                                ),
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.auto_fix_high_rounded,
+                                      size: 15,
+                                      color: Color(0xFF7C3AED),
+                                    ),
+                                    const SizedBox(width: 5),
+                                    const Text(
+                                      'Beautify Ink:',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Switch.adaptive(
+                                      value: _beautifyHandwriting,
+                                      onChanged: (v) => setState(
+                                          () => _beautifyHandwriting = v),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    OutlinedButton(
+                                      style: OutlinedButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 10, vertical: 4),
+                                      ),
+                                      onPressed: () {
+                                        final count = _canvasKey.currentState
+                                                ?.beautifyStrokes() ??
+                                            0;
+                                        if (mounted) {
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                            SnackBar(
+                                              behavior:
+                                                  SnackBarBehavior.floating,
+                                              content: Text(count > 0
+                                                  ? 'Beautified $count stroke${count == 1 ? '' : 's'} on Page ${_activePageIndex + 1}'
+                                                  : 'No pen/pencil strokes to beautify on this page'),
+                                            ),
+                                          );
+                                        }
+                                      },
+                                      child: const Text(
+                                        'Beautify Page',
+                                        style: TextStyle(fontSize: 11.5),
+                                      ),
                                     ),
                                   ],
                                 ),
