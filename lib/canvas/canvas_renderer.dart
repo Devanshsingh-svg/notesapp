@@ -26,6 +26,9 @@ class CanvasRenderer extends CustomPainter {
   final String pageId;
   /// Quantized zoom used as the cache key bucket (e.g. `(zoom * 4).round()`).
   final int zoomBucket;
+  /// Monotonic counter from [StrokeTileCache.rasterizeCount] so async tile
+  /// completions trigger a repaint.
+  final int cacheRevision;
 
   /// Incremental stroke being drawn (null when idle).
   final ui.Vertices? activeVertices;
@@ -50,6 +53,7 @@ class CanvasRenderer extends CustomPainter {
     required this.tileCache,
     required this.pageId,
     required this.zoomBucket,
+    required this.cacheRevision,
     this.activeVertices,
     this.activeIsTilted = false,
     this.grainShader,
@@ -253,6 +257,7 @@ class CanvasRenderer extends CustomPainter {
         oldDelegate.devicePixelRatio != devicePixelRatio ||
         oldDelegate.pageId != pageId ||
         oldDelegate.zoomBucket != zoomBucket ||
+        oldDelegate.cacheRevision != cacheRevision ||
         oldDelegate.activeVertices != activeVertices ||
         oldDelegate.activeIsTilted != activeIsTilted ||
         oldDelegate.eraserCursorWorld != eraserCursorWorld ||

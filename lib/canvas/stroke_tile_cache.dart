@@ -118,14 +118,22 @@ class StrokeTileCache {
     }
   }
 
-  /// Mark every tile intersecting [worldRect] on [pageId] as dirty so the
-  /// next [getTile] re-rasterizes it.
+  /// Mark every tile intersecting [worldRect] on [pageId] (across all zoom
+  /// buckets) as dirty so the next [getTile] re-rasterizes it.
   void markDirty(String pageId, ui.Rect worldRect) {
-    tileRangeForRect(worldRect, onTile: (tx, ty) {
-      final key = TileKey(pageId: pageId, tileX: tx, tileY: ty, zoomBucket: 0);
-      final entry = _tiles[key];
-      if (entry != null) entry.dirty = true;
-    });
+    final x0 = tileCoord(worldRect.left);
+    final y0 = tileCoord(worldRect.top);
+    final x1 = tileCoord(worldRect.right);
+    final y1 = tileCoord(worldRect.bottom);
+    for (final entry in _tiles.values) {
+      if (entry.key.pageId == pageId &&
+          entry.key.tileX >= x0 &&
+          entry.key.tileX <= x1 &&
+          entry.key.tileY >= y0 &&
+          entry.key.tileY <= y1) {
+        entry.dirty = true;
+      }
+    }
   }
 
   /// Mark every tile intersecting [worldRect] on [pageId] at [zoomBucket]

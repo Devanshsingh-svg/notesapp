@@ -547,6 +547,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
             tileCache: _tileCache,
             pageId: widget.page.id,
             zoomBucket: _zoomBucket,
+            cacheRevision: _tileCache.rasterizeCount,
             grainShader: _grainShader,
             activeVertices: _activeVertices,
             activeIsTilted: _currentStroke?.hasTiltShading ?? false,
