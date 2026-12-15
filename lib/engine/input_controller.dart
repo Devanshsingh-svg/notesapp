@@ -36,7 +36,7 @@ class InputTouchFilter {
         if (isStylus) return true;
         if (_activeStylusPointers.isNotEmpty) return false;
         if (event.kind == PointerDeviceKind.mouse) return true;
-        if (event.radiusMajor > 18.0) return false;
+        if (event.radiusMajor > 40.0) return false;
         return true;
     }
   }

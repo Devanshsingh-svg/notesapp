@@ -413,22 +413,24 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                   const Text('Input Mode:',
                       style: TextStyle(fontWeight: FontWeight.w600)),
                   const SizedBox(width: 12),
-                  SegmentedButton<DrawingInputMode>(
-                    segments: const [
-                      ButtonSegment(
-                        value: DrawingInputMode.activeStylusOnly,
-                        label: Text('Stylus Only'),
-                      ),
-                      ButtonSegment(
-                        value: DrawingInputMode.universalStylus,
-                        label: Text('Stylus + Touch'),
-                      ),
-                    ],
-                    selected: {_inputMode},
-                    onSelectionChanged: (set) {
-                      setState(() => _inputMode = set.first);
-                      setSheetState(() {});
-                    },
+                  Flexible(
+                    child: SegmentedButton<DrawingInputMode>(
+                      segments: const [
+                        ButtonSegment(
+                          value: DrawingInputMode.activeStylusOnly,
+                          label: Text('Stylus Only'),
+                        ),
+                        ButtonSegment(
+                          value: DrawingInputMode.universalStylus,
+                          label: Text('Stylus + Touch'),
+                        ),
+                      ],
+                      selected: {_inputMode},
+                      onSelectionChanged: (set) {
+                        setState(() => _inputMode = set.first);
+                        setSheetState(() {});
+                      },
+                    ),
                   ),
                 ],
               ),
