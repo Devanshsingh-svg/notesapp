@@ -661,6 +661,32 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     _autoConvertTimer?.cancel();
     final worldPos = _screenToWorld(event.localPosition);
 
+    // Spatial word-break trigger: if user starts writing a new word/line far
+    // from pending strokes, convert the previous word immediately (~20ms).
+    if (widget.autoConvertToFont &&
+        _pendingAutoConvertIds.isNotEmpty &&
+        !_isAutoConverting &&
+        (widget.toolMode == CanvasToolMode.pen ||
+            widget.toolMode == CanvasToolMode.pencil ||
+            widget.toolMode == CanvasToolMode.highlighter)) {
+      Rect? pendingBounds;
+      for (final s in widget.page.strokes) {
+        if (!_pendingAutoConvertIds.contains(s.id)) continue;
+        pendingBounds = pendingBounds == null
+            ? s.bounds
+            : pendingBounds.expandToInclude(s.bounds);
+      }
+      if (pendingBounds != null) {
+        final newWordRight = worldPos.dx - pendingBounds.right > 52.0;
+        final newWordLeft = pendingBounds.left - worldPos.dx > 90.0;
+        final newLine = (worldPos.dy - pendingBounds.center.dy).abs() >
+            math.max(pendingBounds.height * 0.9, 44.0);
+        if (newWordRight || newWordLeft || newLine) {
+          unawaited(_runAutoConvert());
+        }
+      }
+    }
+
     // Karaoke audio sync: tapping an existing stroke with recorded audio offset
     if (widget.karaokeSyncMode && widget.onStrokeAudioSeek != null) {
       final hits = _spatialIndex.hitTestCircle(worldPos, 24.0 / _zoom);
@@ -971,7 +997,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
               widget.toolMode == CanvasToolMode.highlighter)) {
         _pendingAutoConvertIds.add(stroke.id);
         final delayMs =
-            HandwritingOcrService.instance.digitalInkReady.value ? 1750 : 1950;
+            HandwritingOcrService.instance.digitalInkReady.value ? 1100 : 1300;
         _autoConvertTimer?.cancel();
         _autoConvertTimer = Timer(Duration(milliseconds: delayMs), _runAutoConvert);
       }
@@ -1295,7 +1321,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
       if (_pendingAutoConvertIds.isNotEmpty && _currentStroke == null) {
         _autoConvertTimer?.cancel();
         _autoConvertTimer =
-            Timer(const Duration(milliseconds: 1750), _runAutoConvert);
+            Timer(const Duration(milliseconds: 1100), _runAutoConvert);
       }
     }
   }

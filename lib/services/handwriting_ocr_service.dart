@@ -61,6 +61,40 @@ class HandwritingOcrService {
     return _modelDownloadFuture ??= _downloadDigitalInkModel();
   }
 
+  bool _digitalInkWarmedUp = false;
+  Future<void>? _warmupFuture;
+
+  /// Pre-loads the TFLite LSTM Digital Ink recognizer so the first word
+  /// converts without cold-start model initialization latency (~300ms).
+  Future<void> warmupDigitalInk() {
+    if (_digitalInkWarmedUp) return Future.value();
+    return _warmupFuture ??= _performWarmup();
+  }
+
+  Future<void> _performWarmup() async {
+    try {
+      final ok = await ensureDigitalInkModel();
+      if (!ok) return;
+      final dummyStroke = ink_ml.Stroke()
+        ..points.addAll([
+          ink_ml.StrokePoint(x: 16, y: 16, t: 0),
+          ink_ml.StrokePoint(x: 16, y: 40, t: 30),
+        ]);
+      final ink = ink_ml.Ink()..strokes.add(dummyStroke);
+      await _digitalInkRecognizer.recognize(
+        ink,
+        context: ink_ml.DigitalInkRecognitionContext(
+          writingArea: ink_ml.WritingArea(width: 160, height: 80),
+        ),
+      );
+      _digitalInkWarmedUp = true;
+    } catch (_) {
+      // Non-fatal; first real recognition will initialize normally.
+    } finally {
+      _warmupFuture = null;
+    }
+  }
+
   Future<bool> _downloadDigitalInkModel() async {
     try {
       final alreadyDownloaded =

@@ -1308,6 +1308,10 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                           }
                                         }
                                       });
+                                      if (_autoConvertToFont) {
+                                        HandwritingOcrService.instance
+                                            .warmupDigitalInk();
+                                      }
                                     },
                                     child: Container(
                                       padding: const EdgeInsets.symmetric(
@@ -1796,7 +1800,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                         });
                                         if (v) {
                                           HandwritingOcrService.instance
-                                              .ensureDigitalInkModel();
+                                              .warmupDigitalInk();
                                         }
                                       },
                                     ),
