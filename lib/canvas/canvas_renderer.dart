@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
@@ -7,32 +8,31 @@ import 'stroke_tile_cache.dart';
 /// Multi-layer canvas renderer.
 ///
 /// Paint order (bottom to top):
-/// 1. **Paper** — background tint plus grid/lined/dotted pattern.
+/// 1. **Paper** — background tint, optional PDF page image, plus grid/lined/dotted pattern.
 /// 2. **Cached tiles** — committed strokes rasterized into [StrokeTileCache]
-///    `ui.Image`s; only intersecting dirty tiles are re-rasterized off the
-///    paint loop.
-/// 3. **Incremental active stroke** — the live stroke being drawn, rendered
-///    from pre-tessellated [Vertices] so no committed tile is touched mid
-///    stroke.
-/// 4. **Overlays** — eraser cursor, lasso, laser pointer, hover reticle.
+///    `ui.Image`s using `BlendMode.srcOver`.
+/// 2.5 **Text & Stickers** — typed/OCR [TextNoteBlock]s and [StickerItem]s.
+/// 3. **Incremental active stroke** — live stroke or shape preview being drawn.
+/// 4. **Overlays** — lasso loop, selection bounds, ruler/protractor, eraser cursor.
 class CanvasRenderer extends CustomPainter {
   final PaperConfig paperConfig;
   final ui.Offset cameraOffset;
   final double zoom;
   final double devicePixelRatio;
 
+  /// Optional decoded PDF page background image.
+  final ui.Image? backgroundImage;
+
   /// Committed-tile backing store.
   final StrokeTileCache tileCache;
   final String pageId;
-  /// Quantized zoom used as the cache key bucket (e.g. `(zoom * 4).round()`).
   final int zoomBucket;
-  /// Monotonic counter from [StrokeTileCache.rasterizeCount] so async tile
-  /// completions trigger a repaint.
   final int cacheRevision;
 
-  /// Converted OCR text blocks rendered in world space with their chosen font.
+  /// Text blocks & stickers rendered in world space.
   final List<TextNoteBlock> textBlocks;
-  final int textRevision;
+  final List<StickerItem> stickers;
+  final int overlayRevision;
 
   /// Incremental stroke being drawn (null when idle).
   final ui.Vertices? activeVertices;
@@ -44,8 +44,15 @@ class CanvasRenderer extends CustomPainter {
   final ui.Offset? eraserCursorWorld;
   final double eraserRadius;
 
-  /// Optional overlays (world space).
+  /// Lasso & selection overlays (world space).
   final Path? lassoPath;
+  final ui.Rect? selectionBounds;
+
+  /// Interactive ruler overlay (screen space).
+  final bool showRuler;
+  final ui.Offset rulerCenter;
+  final double rulerAngleRad;
+
   final ui.Offset? laserPoint;
   final ui.Offset? hoverPoint;
 
@@ -54,18 +61,24 @@ class CanvasRenderer extends CustomPainter {
     required this.cameraOffset,
     required this.zoom,
     required this.devicePixelRatio,
+    this.backgroundImage,
     required this.tileCache,
     required this.pageId,
     required this.zoomBucket,
     required this.cacheRevision,
     this.textBlocks = const [],
-    this.textRevision = 0,
+    this.stickers = const [],
+    this.overlayRevision = 0,
     this.activeVertices,
     this.activeIsTilted = false,
     this.grainShader,
     this.eraserCursorWorld,
     this.eraserRadius = 18.0,
     this.lassoPath,
+    this.selectionBounds,
+    this.showRuler = false,
+    this.rulerCenter = ui.Offset.zero,
+    this.rulerAngleRad = 0.0,
     this.laserPoint,
     this.hoverPoint,
   });
@@ -79,6 +92,7 @@ class CanvasRenderer extends CustomPainter {
     final shader = grainShader;
     final vertices = activeVertices;
     final lasso = lassoPath;
+    final selBounds = selectionBounds;
     final eraser = eraserCursorWorld;
     final laser = laserPoint;
     final hover = hoverPoint;
@@ -94,7 +108,27 @@ class CanvasRenderer extends CustomPainter {
       size.height / zoom,
     );
 
-    _drawPaperPattern(canvas, visibleWorld);
+    // Optional imported PDF page image rendered cleanly at top-left world origin.
+    final pdfImg = backgroundImage;
+    if (pdfImg != null) {
+      const targetWidth = 420.0;
+      final aspect = pdfImg.height / math.max(pdfImg.width, 1);
+      final dest = ui.Rect.fromLTWH(12, 64, targetWidth, targetWidth * aspect);
+      canvas.drawRect(
+        dest.inflate(2),
+        Paint()
+          ..color = const Color(0x22000000)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4),
+      );
+      canvas.drawImageRect(
+        pdfImg,
+        ui.Rect.fromLTWH(0, 0, pdfImg.width.toDouble(), pdfImg.height.toDouble()),
+        dest,
+        Paint()..filterQuality = FilterQuality.medium,
+      );
+    } else {
+      _drawPaperPattern(canvas, visibleWorld);
+    }
 
     // ---- Layer 2: Cached committed tiles ----
     final solidPaint = Paint()..isAntiAlias = true;
@@ -113,8 +147,9 @@ class CanvasRenderer extends CustomPainter {
 
     _drawCachedTiles(canvas, solidPaint, visibleWorld);
 
-    // ---- Layer 2.5: Converted OCR text blocks (in chosen font) ----
+    // ---- Layer 2.5: Typed/OCR text blocks & stickers ----
     _drawTextBlocks(canvas);
+    _drawStickers(canvas);
 
     // ---- Layer 3: Incremental active stroke ----
     if (vertices != null) {
@@ -129,13 +164,46 @@ class CanvasRenderer extends CustomPainter {
 
     // ---- Layer 4: Overlays ----
     if (lasso != null) {
-      canvas.drawPath(lasso, Paint()
-        ..color = const Color(0xFF2563EB).withValues(alpha: 0.15)
-        ..style = PaintingStyle.fill);
-      canvas.drawPath(lasso, Paint()
-        ..color = const Color(0xFF2563EB)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.5 / zoom);
+      canvas.drawPath(
+        lasso,
+        Paint()
+          ..color = const Color(0xFF2563EB).withValues(alpha: 0.14)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawPath(
+        lasso,
+        Paint()
+          ..color = const Color(0xFF2563EB)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.8 / zoom,
+      );
+    }
+
+    if (selBounds != null) {
+      canvas.drawRect(
+        selBounds,
+        Paint()
+          ..color = const Color(0xFF2563EB).withValues(alpha: 0.08)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawRect(
+        selBounds,
+        Paint()
+          ..color = const Color(0xFF2563EB)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0 / zoom,
+      );
+      // Corner handles
+      final handleR = 4.5 / zoom;
+      final handlePaint = Paint()..color = const Color(0xFF2563EB);
+      for (final corner in [
+        selBounds.topLeft,
+        selBounds.topRight,
+        selBounds.bottomLeft,
+        selBounds.bottomRight,
+      ]) {
+        canvas.drawCircle(corner, handleR, handlePaint);
+      }
     }
 
     if (eraser != null) {
@@ -166,6 +234,66 @@ class CanvasRenderer extends CustomPainter {
       );
     }
 
+    canvas.restore();
+
+    // ---- Layer 5: Interactive Ruler / Protractor (screen space) ----
+    if (showRuler) {
+      _drawRulerOverlay(canvas, size);
+    }
+  }
+
+  void _drawRulerOverlay(Canvas canvas, Size size) {
+    final center = rulerCenter == ui.Offset.zero
+        ? ui.Offset(size.width * 0.5, size.height * 0.55)
+        : rulerCenter;
+    const rulerLen = 420.0;
+    const rulerH = 54.0;
+
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(rulerAngleRad);
+
+    final rect = ui.RRect.fromRectAndRadius(
+      ui.Rect.fromCenter(center: ui.Offset.zero, width: rulerLen, height: rulerH),
+      const ui.Radius.circular(10),
+    );
+    canvas.drawRRect(
+      rect,
+      Paint()..color = const Color(0xCCFFFFFF),
+    );
+    canvas.drawRRect(
+      rect,
+      Paint()
+        ..color = const Color(0xFF2563EB)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+    );
+
+    final tickPaint = Paint()
+      ..color = const Color(0xFF334155)
+      ..strokeWidth = 1.1;
+    for (double x = -rulerLen / 2 + 12; x <= rulerLen / 2 - 12; x += 10) {
+      final isMajor = ((x + rulerLen / 2 - 12).round() % 50) == 0;
+      canvas.drawLine(
+        ui.Offset(x, -rulerH / 2),
+        ui.Offset(x, -rulerH / 2 + (isMajor ? 15 : 8)),
+        tickPaint,
+      );
+    }
+
+    final deg = ((rulerAngleRad * 180 / math.pi) % 360).round();
+    final tp = TextPainter(
+      text: TextSpan(
+        text: '$deg°  •  Drag to move, edge handle to rotate',
+        style: const TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: Color(0xFF1E293B),
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(canvas, ui.Offset(-tp.width / 2, 4));
     canvas.restore();
   }
 
@@ -271,6 +399,20 @@ class CanvasRenderer extends CustomPainter {
     }
   }
 
+  void _drawStickers(Canvas canvas) {
+    for (final sticker in stickers) {
+      if (sticker.content.isEmpty) continue;
+      final painter = TextPainter(
+        text: TextSpan(
+          text: sticker.content,
+          style: TextStyle(fontSize: sticker.size),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      painter.paint(canvas, ui.Offset(sticker.x, sticker.y));
+    }
+  }
+
   Color _parseBg(String hex) {
     final clean = hex.replaceAll('#', '').trim();
     final rgb = int.tryParse(clean, radix: 16) ?? 0xFFFDFB;
@@ -283,15 +425,20 @@ class CanvasRenderer extends CustomPainter {
         oldDelegate.cameraOffset != cameraOffset ||
         oldDelegate.zoom != zoom ||
         oldDelegate.devicePixelRatio != devicePixelRatio ||
+        oldDelegate.backgroundImage != backgroundImage ||
         oldDelegate.pageId != pageId ||
         oldDelegate.zoomBucket != zoomBucket ||
         oldDelegate.cacheRevision != cacheRevision ||
-        oldDelegate.textRevision != textRevision ||
+        oldDelegate.overlayRevision != overlayRevision ||
         oldDelegate.activeVertices != activeVertices ||
         oldDelegate.activeIsTilted != activeIsTilted ||
         oldDelegate.eraserCursorWorld != eraserCursorWorld ||
         oldDelegate.eraserRadius != eraserRadius ||
         oldDelegate.lassoPath != lassoPath ||
+        oldDelegate.selectionBounds != selectionBounds ||
+        oldDelegate.showRuler != showRuler ||
+        oldDelegate.rulerCenter != rulerCenter ||
+        oldDelegate.rulerAngleRad != rulerAngleRad ||
         oldDelegate.laserPoint != laserPoint ||
         oldDelegate.hoverPoint != hoverPoint;
   }

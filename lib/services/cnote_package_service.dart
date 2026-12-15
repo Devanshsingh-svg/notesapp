@@ -52,6 +52,28 @@ class CnotePackageService {
     return outFile;
   }
 
+  Future<Notebook> importFromFile(File file) async {
+    final bytes = await file.readAsBytes();
+    return importFromBytes(bytes);
+  }
+
+  Future<Notebook> importFromBytes(List<int> bytes) async {
+    final archive = ZipDecoder().decodeBytes(bytes);
+    final manifestEntry = archive.files.firstWhere(
+      (f) => f.name == 'manifest.json' || f.name.endsWith('/manifest.json'),
+      orElse: () =>
+          throw const FormatException('Invalid .cnote package: missing manifest.json'),
+    );
+
+    final jsonMap = jsonDecode(
+      utf8.decode(manifestEntry.content as List<int>),
+    ) as Map<String, dynamic>;
+
+    final imported = Notebook.fromJson(jsonMap);
+    await NotebookSearchService.instance.indexNotebook(imported);
+    return imported;
+  }
+
   Future<Notebook?> pickAndImport() async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.any,
@@ -64,18 +86,6 @@ class CnotePackageService {
         (picked.path != null ? await File(picked.path!).readAsBytes() : null);
     if (bytes == null) return null;
 
-    final archive = ZipDecoder().decodeBytes(bytes);
-    final manifestEntry = archive.files.firstWhere(
-      (f) => f.name == 'manifest.json' || f.name.endsWith('/manifest.json'),
-      orElse: () => throw FormatException('Invalid .cnote package: missing manifest.json'),
-    );
-
-    final jsonMap = jsonDecode(
-      utf8.decode(manifestEntry.content as List<int>),
-    ) as Map<String, dynamic>;
-
-    final imported = Notebook.fromJson(jsonMap);
-    await NotebookSearchService.instance.indexNotebook(imported);
-    return imported;
+    return importFromBytes(bytes);
   }
 }

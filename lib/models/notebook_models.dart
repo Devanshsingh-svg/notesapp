@@ -101,6 +101,7 @@ class Stroke {
   final double lineWidth;
   final String toolType;
   final double timestamp;
+  final int? audioOffsetMs;
   late final Rect bounds;
   late final bool hasTiltShading;
 
@@ -111,6 +112,7 @@ class Stroke {
     required this.lineWidth,
     required this.toolType,
     required this.timestamp,
+    this.audioOffsetMs,
   }) {
     bounds = _computeBounds();
     hasTiltShading =
@@ -150,6 +152,26 @@ class Stroke {
         lineWidth: lineWidth,
         toolType: toolType,
         timestamp: timestamp,
+        audioOffsetMs: audioOffsetMs,
+      );
+
+  Stroke translated(Offset delta, {String? newId}) => Stroke(
+        id: newId ?? id,
+        points: points
+            .map((p) => StrokePoint(
+                  x: p.x + delta.dx,
+                  y: p.y + delta.dy,
+                  pressure: p.pressure,
+                  altitude: p.altitude,
+                  azimuth: p.azimuth,
+                  timestamp: p.timestamp,
+                ))
+            .toList(),
+        colorHex: colorHex,
+        lineWidth: lineWidth,
+        toolType: toolType,
+        timestamp: timestamp,
+        audioOffsetMs: audioOffsetMs,
       );
 
   Map<String, dynamic> toJson() => {
@@ -159,6 +181,7 @@ class Stroke {
         'lineWidth': lineWidth,
         'toolType': toolType,
         'timestamp': timestamp,
+        if (audioOffsetMs != null) 'audioOffsetMs': audioOffsetMs,
       };
 
   factory Stroke.fromJson(Map<String, dynamic> json) => Stroke(
@@ -170,6 +193,7 @@ class Stroke {
         lineWidth: (json['lineWidth'] as num?)?.toDouble() ?? 3.0,
         toolType: json['toolType'] as String? ?? 'pen',
         timestamp: (json['timestamp'] as num?)?.toDouble() ?? 0.0,
+        audioOffsetMs: (json['audioOffsetMs'] as num?)?.toInt(),
       );
 }
 
@@ -223,12 +247,148 @@ class TextNoteBlock {
       );
 }
 
+class StickerItem {
+  final String id;
+  String content;
+  double x;
+  double y;
+  double size;
+
+  StickerItem({
+    required this.id,
+    required this.content,
+    required this.x,
+    required this.y,
+    this.size = 44.0,
+  });
+
+  StickerItem cloneWithNewId(String newId) => StickerItem(
+        id: newId,
+        content: content,
+        x: x,
+        y: y,
+        size: size,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'content': content,
+        'x': x,
+        'y': y,
+        'size': size,
+      };
+
+  factory StickerItem.fromJson(Map<String, dynamic> json) => StickerItem(
+        id: json['id'] as String,
+        content: json['content'] as String? ?? '⭐',
+        x: (json['x'] as num?)?.toDouble() ?? 0.0,
+        y: (json['y'] as num?)?.toDouble() ?? 0.0,
+        size: (json['size'] as num?)?.toDouble() ?? 44.0,
+      );
+}
+
+class AudioRecordingMeta {
+  final String id;
+  final String filePath;
+  final int durationMs;
+  final DateTime createdAt;
+
+  AudioRecordingMeta({
+    required this.id,
+    required this.filePath,
+    required this.durationMs,
+    required this.createdAt,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'filePath': filePath,
+        'durationMs': durationMs,
+        'createdAt': createdAt.toIso8601String(),
+      };
+
+  factory AudioRecordingMeta.fromJson(Map<String, dynamic> json) =>
+      AudioRecordingMeta(
+        id: json['id'] as String,
+        filePath: json['filePath'] as String? ?? '',
+        durationMs: (json['durationMs'] as num?)?.toInt() ?? 0,
+        createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '') ??
+            DateTime.now(),
+      );
+}
+
+class FlashcardItem {
+  final String id;
+  String front;
+  String back;
+  int box;
+  DateTime? lastReviewed;
+
+  FlashcardItem({
+    required this.id,
+    required this.front,
+    required this.back,
+    this.box = 0,
+    this.lastReviewed,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'front': front,
+        'back': back,
+        'box': box,
+        if (lastReviewed != null)
+          'lastReviewed': lastReviewed!.toIso8601String(),
+      };
+
+  factory FlashcardItem.fromJson(Map<String, dynamic> json) => FlashcardItem(
+        id: json['id'] as String,
+        front: json['front'] as String? ?? '',
+        back: json['back'] as String? ?? '',
+        box: (json['box'] as num?)?.toInt() ?? 0,
+        lastReviewed:
+            DateTime.tryParse(json['lastReviewed'] as String? ?? ''),
+      );
+}
+
+class NoteFolder {
+  final String id;
+  String name;
+  String colorHex;
+  final DateTime createdAt;
+
+  NoteFolder({
+    required this.id,
+    required this.name,
+    this.colorHex = '#2563EB',
+    required this.createdAt,
+  });
+}
+
+class AppSettings {
+  bool darkMode;
+  String accentColorHex;
+  String languageCode;
+  PaperStyle quickNotePaperStyle;
+  String quickNoteBgHex;
+
+  AppSettings({
+    this.darkMode = false,
+    this.accentColorHex = '#2563EB',
+    this.languageCode = 'en',
+    this.quickNotePaperStyle = PaperStyle.grid,
+    this.quickNoteBgHex = '#FFFDF9',
+  });
+}
+
 class NotePage {
   final String id;
   int pageIndex;
   PaperConfig paperConfig;
   List<Stroke> strokes;
   List<TextNoteBlock> textBlocks;
+  List<StickerItem> stickers;
+  String? backgroundImagePath;
   String searchableText;
 
   NotePage({
@@ -237,8 +397,11 @@ class NotePage {
     required this.paperConfig,
     required this.strokes,
     List<TextNoteBlock>? textBlocks,
+    List<StickerItem>? stickers,
+    this.backgroundImagePath,
     this.searchableText = '',
-  }) : textBlocks = textBlocks ?? [];
+  })  : textBlocks = textBlocks ?? [],
+        stickers = stickers ?? [];
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -246,6 +409,9 @@ class NotePage {
         'paperConfig': paperConfig.toJson(),
         'strokes': strokes.map((s) => s.toJson()).toList(),
         'textBlocks': textBlocks.map((b) => b.toJson()).toList(),
+        'stickers': stickers.map((s) => s.toJson()).toList(),
+        if (backgroundImagePath != null)
+          'backgroundImagePath': backgroundImagePath,
         'searchableText': searchableText,
       };
 
@@ -261,6 +427,10 @@ class NotePage {
         textBlocks: (json['textBlocks'] as List<dynamic>? ?? [])
             .map((e) => TextNoteBlock.fromJson(e as Map<String, dynamic>))
             .toList(),
+        stickers: (json['stickers'] as List<dynamic>? ?? [])
+            .map((e) => StickerItem.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        backgroundImagePath: json['backgroundImagePath'] as String?,
         searchableText: json['searchableText'] as String? ?? '',
       );
 }
@@ -270,22 +440,46 @@ class Notebook {
   String title;
   final DateTime creationDate;
   DateTime modificationDate;
+  String? folderId;
+  bool isTrashed;
+  DateTime? trashedAt;
+  String? passcode;
+  String coverColorHex;
   List<NotePage> pages;
+  List<AudioRecordingMeta> audioRecordings;
+  List<FlashcardItem> flashcards;
 
   Notebook({
     required this.id,
     required this.title,
     required this.creationDate,
     required this.modificationDate,
+    this.folderId,
+    this.isTrashed = false,
+    this.trashedAt,
+    this.passcode,
+    this.coverColorHex = '#2563EB',
     required this.pages,
-  });
+    List<AudioRecordingMeta>? audioRecordings,
+    List<FlashcardItem>? flashcards,
+  })  : audioRecordings = audioRecordings ?? [],
+        flashcards = flashcards ?? [];
+
+  bool get isLocked => passcode != null && passcode!.isNotEmpty;
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'title': title,
         'creationDate': creationDate.toIso8601String(),
         'modificationDate': modificationDate.toIso8601String(),
+        if (folderId != null) 'folderId': folderId,
+        'isTrashed': isTrashed,
+        if (trashedAt != null) 'trashedAt': trashedAt!.toIso8601String(),
+        if (passcode != null) 'passcode': passcode,
+        'coverColorHex': coverColorHex,
         'pages': pages.map((p) => p.toJson()).toList(),
+        'audioRecordings': audioRecordings.map((a) => a.toJson()).toList(),
+        'flashcards': flashcards.map((f) => f.toJson()).toList(),
       };
 
   factory Notebook.fromJson(Map<String, dynamic> json) => Notebook(
@@ -296,8 +490,19 @@ class Notebook {
         modificationDate:
             DateTime.tryParse(json['modificationDate'] as String? ?? '') ??
                 DateTime.now(),
+        folderId: json['folderId'] as String?,
+        isTrashed: json['isTrashed'] as bool? ?? false,
+        trashedAt: DateTime.tryParse(json['trashedAt'] as String? ?? ''),
+        passcode: json['passcode'] as String?,
+        coverColorHex: json['coverColorHex'] as String? ?? '#2563EB',
         pages: (json['pages'] as List<dynamic>? ?? [])
             .map((e) => NotePage.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        audioRecordings: (json['audioRecordings'] as List<dynamic>? ?? [])
+            .map((e) => AudioRecordingMeta.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        flashcards: (json['flashcards'] as List<dynamic>? ?? [])
+            .map((e) => FlashcardItem.fromJson(e as Map<String, dynamic>))
             .toList(),
       );
 }
