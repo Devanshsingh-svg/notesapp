@@ -971,7 +971,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
               widget.toolMode == CanvasToolMode.highlighter)) {
         _pendingAutoConvertIds.add(stroke.id);
         final delayMs =
-            HandwritingOcrService.instance.digitalInkReady.value ? 950 : 1150;
+            HandwritingOcrService.instance.digitalInkReady.value ? 1750 : 1950;
         _autoConvertTimer?.cancel();
         _autoConvertTimer = Timer(Duration(milliseconds: delayMs), _runAutoConvert);
       }
@@ -1295,7 +1295,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
       if (_pendingAutoConvertIds.isNotEmpty && _currentStroke == null) {
         _autoConvertTimer?.cancel();
         _autoConvertTimer =
-            Timer(const Duration(milliseconds: 950), _runAutoConvert);
+            Timer(const Duration(milliseconds: 1750), _runAutoConvert);
       }
     }
   }

@@ -540,7 +540,9 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
           SnackBar(
             behavior: SnackBarBehavior.floating,
             content: Text(
-              'No handwriting detected on Page ${_activePageIndex + 1}',
+              _activePage.textBlocks.isNotEmpty
+                  ? 'No raw handwriting strokes on Page ${_activePageIndex + 1}. Write with Pen/Pencil first.'
+                  : 'No handwriting detected on Page ${_activePageIndex + 1}.',
             ),
           ),
         );
@@ -1285,6 +1287,49 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                   icon: Icons.border_color_rounded,
                                   tooltip: 'Highlighter',
                                 ),
+                                Tooltip(
+                                  message: _autoConvertToFont
+                                      ? 'Live Font Mode ON ($_activeFontFamily)'
+                                      : 'Live Font Mode (Auto-convert handwriting)',
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(16),
+                                    onTap: () {
+                                      setState(() {
+                                        _autoConvertToFont =
+                                            !_autoConvertToFont;
+                                        if (_autoConvertToFont) {
+                                          _showToolInspector = true;
+                                          if (_toolMode ==
+                                                  CanvasToolMode
+                                                      .precisionEraser ||
+                                              _toolMode ==
+                                                  CanvasToolMode.strokeEraser) {
+                                            _toolMode = CanvasToolMode.pen;
+                                          }
+                                        }
+                                      });
+                                    },
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 7, vertical: 6),
+                                      decoration: BoxDecoration(
+                                        color: _autoConvertToFont
+                                            ? const Color(0xFF2563EB)
+                                            : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(16),
+                                      ),
+                                      child: Icon(
+                                        Icons.text_fields_rounded,
+                                        size: 18,
+                                        color: _autoConvertToFont
+                                            ? Colors.white
+                                            : (isDark
+                                                ? Colors.white70
+                                                : const Color(0xFF334155)),
+                                      ),
+                                    ),
+                                  ),
+                                ),
                                 _toolButton(
                                   mode: CanvasToolMode.precisionEraser,
                                   icon: Icons.auto_fix_normal_rounded,
@@ -1427,50 +1472,6 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                     ),
                                   ),
 
-                                // Live Auto-Convert Font Toggle
-                                Tooltip(
-                                  message: _autoConvertToFont
-                                      ? 'Live Font Mode ON ($_activeFontFamily)'
-                                      : 'Live Font Mode',
-                                  child: InkWell(
-                                    borderRadius: BorderRadius.circular(16),
-                                    onTap: () {
-                                      setState(() {
-                                        _autoConvertToFont =
-                                            !_autoConvertToFont;
-                                        if (_autoConvertToFont) {
-                                          _showToolInspector = true;
-                                          if (_toolMode ==
-                                                  CanvasToolMode
-                                                      .precisionEraser ||
-                                              _toolMode ==
-                                                  CanvasToolMode.strokeEraser) {
-                                            _toolMode = CanvasToolMode.pen;
-                                          }
-                                        }
-                                      });
-                                    },
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 7, vertical: 6),
-                                      decoration: BoxDecoration(
-                                        color: _autoConvertToFont
-                                            ? const Color(0xFF2563EB)
-                                            : Colors.transparent,
-                                        borderRadius: BorderRadius.circular(16),
-                                      ),
-                                      child: Icon(
-                                        Icons.text_fields_rounded,
-                                        size: 18,
-                                        color: _autoConvertToFont
-                                            ? Colors.white
-                                            : (isDark
-                                                ? Colors.white70
-                                                : const Color(0xFF334155)),
-                                      ),
-                                    ),
-                                  ),
-                                ),
 
                                 IconButton(
                                   visualDensity: VisualDensity.compact,

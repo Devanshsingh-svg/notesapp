@@ -291,6 +291,11 @@ class HandwritingOcrService {
   }) async {
     if (cluster.isEmpty) return '';
 
+    // Ignore tiny accidental taps/dots (e.g. stray mouse clicks).
+    if (cluster.length == 1 && bounds.longestSide < 10.0) {
+      return '';
+    }
+
     final ink = ink_ml.Ink();
     double? firstTimestamp;
     for (final s in cluster) {
@@ -342,7 +347,14 @@ class HandwritingOcrService {
       context: context,
     );
     if (candidates.isEmpty) return '';
-    return candidates.first.text.trim();
+    final best = candidates.first;
+    final text = best.text.trim();
+    if (text.isEmpty) return '';
+    // Reject low-confidence single-stroke garbage like '.' (score ~2190) or 'er' (score ~323).
+    if (cluster.length == 1 && text.length <= 2 && best.score > 220.0) {
+      return '';
+    }
+    return text;
   }
 
   /// Groups strokes into horizontal line clusters (top-to-bottom, splitting
@@ -354,8 +366,10 @@ class HandwritingOcrService {
       ..sort((a, b) => a.bounds.center.dy.compareTo(b.bounds.center.dy));
 
     final heights = sortedByY.map((s) => s.bounds.height).toList()..sort();
-    final medianH = heights[heights.length ~/ 2];
-    final lineThreshold = math.max(medianH * 0.75, 28.0);
+    // Use 75th-percentile height so small dots/crossbars don't shrink lineThreshold.
+    final refH = heights[((heights.length - 1) * 0.75).round()];
+    final lineThreshold = math.max(refH * 0.8, 34.0);
+    final medianH = refH;
 
     final lines = <List<Stroke>>[];
     for (final stroke in sortedByY) {
