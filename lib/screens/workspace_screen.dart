@@ -1024,25 +1024,29 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                 children: [
                   Flexible(
                     child: _glassPill(
-                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           IconButton(
+                            constraints: const BoxConstraints(minWidth: 30, minHeight: 32),
+                            padding: const EdgeInsets.all(4),
                             visualDensity: VisualDensity.compact,
                             tooltip: 'Back to Library',
                             onPressed: () async {
                               await _saveNotebook();
                               if (mounted) Navigator.pop(context);
                             },
-                            icon: const Icon(Icons.chevron_left_rounded, size: 22),
+                            icon: const Icon(Icons.chevron_left_rounded, size: 21),
                           ),
                           IconButton(
+                            constraints: const BoxConstraints(minWidth: 30, minHeight: 32),
+                            padding: const EdgeInsets.all(4),
                             visualDensity: VisualDensity.compact,
                             tooltip: 'Page Thumbnails',
                             onPressed: () =>
                                 _scaffoldKey.currentState?.openDrawer(),
-                            icon: const Icon(Icons.grid_view_rounded, size: 19),
+                            icon: const Icon(Icons.grid_view_rounded, size: 18),
                           ),
                           Flexible(
                             child: InkWell(
@@ -1056,19 +1060,19 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                   children: [
                                     if (_notebook.isLocked)
                                       const Padding(
-                                        padding: EdgeInsets.only(right: 4),
-                                        child: Icon(Icons.lock_rounded, size: 13),
+                                        padding: EdgeInsets.only(right: 3),
+                                        child: Icon(Icons.lock_rounded, size: 12),
                                       ),
                                     Flexible(
                                       child: ConstrainedBox(
                                         constraints:
-                                            const BoxConstraints(maxWidth: 110),
+                                            const BoxConstraints(maxWidth: 96),
                                         child: Text(
                                           _notebook.title,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
                                             fontWeight: FontWeight.w700,
-                                            fontSize: 13,
+                                            fontSize: 12.5,
                                             color: fg,
                                           ),
                                         ),
@@ -1080,20 +1084,24 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                             ),
                           ),
                           IconButton(
+                            constraints: const BoxConstraints(minWidth: 30, minHeight: 32),
+                            padding: const EdgeInsets.all(4),
                             visualDensity: VisualDensity.compact,
                             tooltip: 'Undo',
                             onPressed: canUndo
                                 ? () => _canvasKey.currentState?.undo()
                                 : null,
-                            icon: const Icon(Icons.undo_rounded, size: 19),
+                            icon: const Icon(Icons.undo_rounded, size: 18),
                           ),
                           IconButton(
+                            constraints: const BoxConstraints(minWidth: 30, minHeight: 32),
+                            padding: const EdgeInsets.all(4),
                             visualDensity: VisualDensity.compact,
                             tooltip: 'Redo',
                             onPressed: canRedo
                                 ? () => _canvasKey.currentState?.redo()
                                 : null,
-                            icon: const Icon(Icons.redo_rounded, size: 19),
+                            icon: const Icon(Icons.redo_rounded, size: 18),
                           ),
                         ],
                       ),
@@ -1101,11 +1109,13 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                   ),
                   const SizedBox(width: 6),
                   _glassPill(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         IconButton(
+                          constraints: const BoxConstraints(minWidth: 30, minHeight: 32),
+                          padding: const EdgeInsets.all(4),
                           visualDensity: VisualDensity.compact,
                           tooltip: _isRecordingAudio
                               ? 'Stop Recording'
@@ -1121,39 +1131,47 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                             _isRecordingAudio
                                 ? Icons.stop_circle_rounded
                                 : Icons.mic_none_rounded,
-                            size: 20,
+                            size: 19,
                             color: _isRecordingAudio
                                 ? const Color(0xFFDC2626)
                                 : null,
                           ),
                         ),
                         IconButton(
+                          constraints: const BoxConstraints(minWidth: 30, minHeight: 32),
+                          padding: const EdgeInsets.all(4),
                           visualDensity: VisualDensity.compact,
                           tooltip: 'Handwriting OCR Scan',
                           onPressed: _isRunningOcr ? null : _runHandwritingOcr,
                           icon: _isRunningOcr
                               ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
+                                  width: 15,
+                                  height: 15,
                                   child:
                                       CircularProgressIndicator(strokeWidth: 2),
                                 )
                               : const Icon(Icons.document_scanner_outlined,
-                                  size: 19),
+                                  size: 18),
                         ),
                         IconButton(
+                          constraints: const BoxConstraints(minWidth: 30, minHeight: 32),
+                          padding: const EdgeInsets.all(4),
                           visualDensity: VisualDensity.compact,
                           tooltip: 'Search Notes',
                           onPressed: _openFtsSearchDialog,
-                          icon: const Icon(Icons.search_rounded, size: 19),
+                          icon: const Icon(Icons.search_rounded, size: 18),
                         ),
                         IconButton(
+                          constraints: const BoxConstraints(minWidth: 30, minHeight: 32),
+                          padding: const EdgeInsets.all(4),
                           visualDensity: VisualDensity.compact,
                           tooltip: 'Paper Template & Stylus Mode',
                           onPressed: _openPaperSettingsSheet,
-                          icon: const Icon(Icons.description_outlined, size: 19),
+                          icon: const Icon(Icons.description_outlined, size: 18),
                         ),
                         PopupMenuButton<String>(
+                          padding: const EdgeInsets.all(4),
+                          iconSize: 19,
                           tooltip: 'Notebook Options',
                           icon: const Icon(Icons.more_horiz_rounded, size: 20),
                           onSelected: (val) {
