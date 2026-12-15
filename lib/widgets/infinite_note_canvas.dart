@@ -402,11 +402,12 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
 
       if (widget.autoConvertToFont &&
           (widget.toolMode == CanvasToolMode.pen ||
-              widget.toolMode == CanvasToolMode.pencil)) {
+              widget.toolMode == CanvasToolMode.pencil ||
+              widget.toolMode == CanvasToolMode.highlighter)) {
         _pendingAutoConvertIds.add(stroke.id);
         _autoConvertTimer?.cancel();
         _autoConvertTimer =
-            Timer(const Duration(milliseconds: 950), _runAutoConvert);
+            Timer(const Duration(milliseconds: 1200), _runAutoConvert);
       }
     }
   }
@@ -481,7 +482,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
       if (_pendingAutoConvertIds.isNotEmpty && _currentStroke == null) {
         _autoConvertTimer?.cancel();
         _autoConvertTimer =
-            Timer(const Duration(milliseconds: 950), _runAutoConvert);
+            Timer(const Duration(milliseconds: 1200), _runAutoConvert);
       }
     }
   }

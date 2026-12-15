@@ -135,11 +135,27 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
     }
   }
 
-  /// Persist the current notebook to SQLite. Call after any mutation.
+  bool _isSaving = false;
+  bool _saveQueued = false;
+
+  /// Persist the current notebook to SQLite, coalescing rapid edits so
+  /// back-to-back strokes never queue overlapping transactions.
   Future<void> _saveNotebook() async {
-    _notebook.modificationDate = DateTime.now();
-    await _repo.saveNotebook(_notebook);
-    await NotebookSearchService.instance.indexNotebook(_notebook);
+    if (_isSaving) {
+      _saveQueued = true;
+      return;
+    }
+    _isSaving = true;
+    try {
+      do {
+        _saveQueued = false;
+        _notebook.modificationDate = DateTime.now();
+        await _repo.saveNotebook(_notebook);
+        await NotebookSearchService.instance.indexNotebook(_notebook);
+      } while (_saveQueued && mounted);
+    } finally {
+      _isSaving = false;
+    }
   }
 
   NotePage get _activePage => _notebook.pages[_activePageIndex];
@@ -1007,6 +1023,13 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                                             !_autoConvertToFont;
                                         if (_autoConvertToFont) {
                                           _showToolInspector = true;
+                                          if (_toolMode ==
+                                                  CanvasToolMode
+                                                      .precisionEraser ||
+                                              _toolMode ==
+                                                  CanvasToolMode.strokeEraser) {
+                                            _toolMode = CanvasToolMode.pen;
+                                          }
                                         }
                                       });
                                     },

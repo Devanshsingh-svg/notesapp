@@ -60,6 +60,7 @@ class HandwritingOcrService {
     required int height,
     double minContentWidth = 300.0,
     double minContentHeight = 400.0,
+    bool highContrastForOcr = false,
   }) async {
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
@@ -91,7 +92,19 @@ class HandwritingOcrService {
         -totalBounds.top + padding,
       );
 
-      final vertices = StrokeTessellator.tessellateBatch(strokes);
+      final ocrStrokes = highContrastForOcr
+          ? strokes
+              .map((s) => Stroke(
+                    id: s.id,
+                    points: s.points,
+                    colorHex: '#111827',
+                    lineWidth: math.max(s.lineWidth, 3.5),
+                    toolType: 'pen',
+                    timestamp: s.timestamp,
+                  ))
+              .toList()
+          : strokes;
+      final vertices = StrokeTessellator.tessellateBatch(ocrStrokes);
       if (vertices != null) {
         canvas.drawVertices(
           vertices,
@@ -173,6 +186,7 @@ class HandwritingOcrService {
       height: 540,
       minContentWidth: 160.0,
       minContentHeight: 90.0,
+      highContrastForOcr: true,
     );
     if (rendered == null) {
       return const OcrPageResult(
@@ -205,6 +219,7 @@ class HandwritingOcrService {
       page.strokes,
       width: 1080,
       height: 1440,
+      highContrastForOcr: true,
     );
     if (rendered == null) {
       return OcrPageResult(
