@@ -1310,6 +1310,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                                   CanvasToolMode.strokeEraser) {
                                             _toolMode = CanvasToolMode.pen;
                                           }
+                                        } else {
+                                          _showToolInspector = false;
                                         }
                                       });
                                       if (_autoConvertToFont) {
@@ -2075,7 +2077,23 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
       message: tooltip,
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        onTap: () => setState(() => _toolMode = mode),
+        onTap: () => setState(() {
+          if (isSelected &&
+              (mode == CanvasToolMode.pen ||
+                  mode == CanvasToolMode.pencil ||
+                  mode == CanvasToolMode.highlighter ||
+                  mode == CanvasToolMode.shape)) {
+            _showToolInspector = !_showToolInspector;
+          } else {
+            _toolMode = mode;
+            if (mode != CanvasToolMode.pen &&
+                mode != CanvasToolMode.pencil &&
+                mode != CanvasToolMode.highlighter &&
+                mode != CanvasToolMode.shape) {
+              _showToolInspector = false;
+            }
+          }
+        }),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 140),
           padding: const EdgeInsets.all(7),
