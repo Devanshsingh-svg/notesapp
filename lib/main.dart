@@ -87,6 +87,7 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
   void initState() {
     super.initState();
     _loadOrCreateNotebook();
+    HandwritingOcrService.instance.ensureDigitalInkModel();
   }
 
   @override
@@ -1153,10 +1154,60 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                                     const SizedBox(width: 6),
                                     Switch.adaptive(
                                       value: _autoConvertToFont,
-                                      onChanged: (v) => setState(
-                                          () => _autoConvertToFont = v),
+                                      onChanged: (v) {
+                                        setState(() {
+                                          _autoConvertToFont = v;
+                                          if (v &&
+                                              (_toolMode ==
+                                                      CanvasToolMode
+                                                          .precisionEraser ||
+                                                  _toolMode ==
+                                                      CanvasToolMode
+                                                          .strokeEraser)) {
+                                            _toolMode = CanvasToolMode.pen;
+                                          }
+                                        });
+                                        if (v) {
+                                          HandwritingOcrService.instance
+                                              .ensureDigitalInkModel();
+                                        }
+                                      },
                                     ),
                                   ],
+                                ),
+                                ValueListenableBuilder<bool>(
+                                  valueListenable: HandwritingOcrService
+                                      .instance.digitalInkReady,
+                                  builder: (_, ready, __) => Padding(
+                                    padding: const EdgeInsets.only(bottom: 6),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          ready
+                                              ? Icons.check_circle_rounded
+                                              : Icons.downloading_rounded,
+                                          size: 13,
+                                          color: ready
+                                              ? const Color(0xFF16A34A)
+                                              : const Color(0xFFD97706),
+                                        ),
+                                        const SizedBox(width: 5),
+                                        Text(
+                                          ready
+                                              ? 'Digital Ink Engine Ready'
+                                              : 'Downloading Handwriting Model...',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w500,
+                                            color: ready
+                                                ? const Color(0xFF15803D)
+                                                : const Color(0xFFB45309),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                                 ),
                                 SingleChildScrollView(
                                   scrollDirection: Axis.horizontal,

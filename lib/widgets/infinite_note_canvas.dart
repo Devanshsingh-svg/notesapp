@@ -405,9 +405,10 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
               widget.toolMode == CanvasToolMode.pencil ||
               widget.toolMode == CanvasToolMode.highlighter)) {
         _pendingAutoConvertIds.add(stroke.id);
+        final delayMs =
+            HandwritingOcrService.instance.digitalInkReady.value ? 950 : 1150;
         _autoConvertTimer?.cancel();
-        _autoConvertTimer =
-            Timer(const Duration(milliseconds: 1200), _runAutoConvert);
+        _autoConvertTimer = Timer(Duration(milliseconds: delayMs), _runAutoConvert);
       }
     }
   }
@@ -427,8 +428,12 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     _pendingAutoConvertIds.clear();
     _isAutoConverting = true;
     try {
+      final preContext = widget.page.textBlocks.isNotEmpty
+          ? widget.page.textBlocks.last.text
+          : null;
       final result = await HandwritingOcrService.instance.recognizeStrokeSubset(
         pendingStrokes,
+        preContext: preContext,
         tempKey: widget.page.id,
       );
       if (!mounted || result.fullText.isEmpty) return;

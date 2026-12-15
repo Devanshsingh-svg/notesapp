@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:google_mlkit_digital_ink_recognition/google_mlkit_digital_ink_recognition.dart'
+    as ink_ml;
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -26,11 +28,13 @@ class OcrPageResult {
   final String fullText;
   final List<RecognizedHandwritingBlock> blocks;
   final Rect strokesBounds;
+  final bool usedDigitalInk;
 
   const OcrPageResult({
     required this.fullText,
     required this.blocks,
     required this.strokesBounds,
+    this.usedDigitalInk = false,
   });
 }
 
@@ -38,8 +42,46 @@ class HandwritingOcrService {
   HandwritingOcrService._();
   static final HandwritingOcrService instance = HandwritingOcrService._();
 
-  final TextRecognizer _recognizer =
+  static const String _inkModelTag = 'en-US';
+
+  final TextRecognizer _visionRecognizer =
       TextRecognizer(script: TextRecognitionScript.latin);
+  final ink_ml.DigitalInkRecognizer _digitalInkRecognizer =
+      ink_ml.DigitalInkRecognizer(languageCode: _inkModelTag);
+  final ink_ml.DigitalInkRecognizerModelManager _modelManager =
+      ink_ml.DigitalInkRecognizerModelManager();
+
+  final ValueNotifier<bool> digitalInkReady = ValueNotifier<bool>(false);
+  Future<bool>? _modelDownloadFuture;
+
+  /// Ensures the on-device ML Kit Digital Ink model ('en-US') is downloaded.
+  /// Safe to call repeatedly; concurrent calls share the same future.
+  Future<bool> ensureDigitalInkModel() {
+    if (digitalInkReady.value) return Future.value(true);
+    return _modelDownloadFuture ??= _downloadDigitalInkModel();
+  }
+
+  Future<bool> _downloadDigitalInkModel() async {
+    try {
+      final alreadyDownloaded =
+          await _modelManager.isModelDownloaded(_inkModelTag);
+      if (alreadyDownloaded) {
+        digitalInkReady.value = true;
+        return true;
+      }
+      final ok = await _modelManager.downloadModel(
+        _inkModelTag,
+        isWifiRequired: false,
+      );
+      digitalInkReady.value = ok;
+      return ok;
+    } catch (e) {
+      debugPrint('Digital Ink model download skipped/failed: $e');
+      return false;
+    } finally {
+      _modelDownloadFuture = null;
+    }
+  }
 
   Future<Uint8List?> renderPageThumbnail(
     NotePage page, {
@@ -76,10 +118,7 @@ class HandwritingOcrService {
     const padding = 28.0;
 
     if (strokes.isNotEmpty) {
-      totalBounds = strokes.first.bounds;
-      for (final s in strokes.skip(1)) {
-        totalBounds = totalBounds.expandToInclude(s.bounds);
-      }
+      totalBounds = _unionBounds(strokes);
 
       final contentW = math.max(totalBounds.width + padding * 2, minContentWidth);
       final contentH = math.max(totalBounds.height + padding * 2, minContentHeight);
@@ -129,7 +168,7 @@ class HandwritingOcrService {
     );
   }
 
-  Future<OcrPageResult> _recognizeRendered(
+  Future<OcrPageResult> _recognizeWithVisionOcr(
     _RenderedPage rendered,
     String tempFileName,
   ) async {
@@ -139,7 +178,7 @@ class HandwritingOcrService {
 
     try {
       final inputImage = InputImage.fromFilePath(tempFile.path);
-      final recognized = await _recognizer.processImage(inputImage);
+      final recognized = await _visionRecognizer.processImage(inputImage);
       final extracted = recognized.text.trim();
 
       final blocks = <RecognizedHandwritingBlock>[];
@@ -160,6 +199,7 @@ class HandwritingOcrService {
         fullText: extracted,
         blocks: blocks,
         strokesBounds: rendered.totalBounds,
+        usedDigitalInk: false,
       );
     } finally {
       if (await tempFile.exists()) {
@@ -168,9 +208,12 @@ class HandwritingOcrService {
     }
   }
 
-  /// Fast cropped OCR for live "convert as you write" stroke clusters.
+  /// Recognizes [strokes] using the trajectory-based ML Kit Digital Ink engine
+  /// (clustered by line/column for high accuracy), automatically falling back
+  /// to high-contrast image OCR if the Digital Ink model isn't downloaded yet.
   Future<OcrPageResult> recognizeStrokeSubset(
     List<Stroke> strokes, {
+    String? preContext,
     String tempKey = 'live',
   }) async {
     if (strokes.isEmpty) {
@@ -180,6 +223,49 @@ class HandwritingOcrService {
         strokesBounds: Rect.zero,
       );
     }
+
+    final allBounds = _unionBounds(strokes);
+    final hasDigitalInk = await ensureDigitalInkModel();
+
+    if (hasDigitalInk) {
+      final clusters = _clusterStrokesByLine(strokes);
+      final blocks = <RecognizedHandwritingBlock>[];
+      var runningPreContext = preContext;
+
+      for (final cluster in clusters) {
+        final clusterBounds = _unionBounds(cluster);
+        final text = await _recognizeClusterDigitalInk(
+          cluster,
+          clusterBounds,
+          preContext: runningPreContext,
+        );
+        if (text.isEmpty || _looksLikeNonTextMark(cluster, clusterBounds, text)) {
+          continue;
+        }
+        blocks.add(RecognizedHandwritingBlock(
+          text: text,
+          worldRect: clusterBounds,
+        ));
+        runningPreContext = text;
+      }
+
+      if (blocks.isNotEmpty) {
+        return OcrPageResult(
+          fullText: blocks.map((b) => b.text).join('\n'),
+          blocks: blocks,
+          strokesBounds: allBounds,
+          usedDigitalInk: true,
+        );
+      }
+      return OcrPageResult(
+        fullText: '',
+        blocks: const [],
+        strokesBounds: allBounds,
+        usedDigitalInk: true,
+      );
+    }
+
+    // Fallback: high-contrast cropped image OCR while offline before model download.
     final rendered = await _renderStrokesPng(
       strokes,
       width: 960,
@@ -195,7 +281,148 @@ class HandwritingOcrService {
         strokesBounds: Rect.zero,
       );
     }
-    return _recognizeRendered(rendered, 'ocr_subset_$tempKey.png');
+    return _recognizeWithVisionOcr(rendered, 'ocr_subset_$tempKey.png');
+  }
+
+  Future<String> _recognizeClusterDigitalInk(
+    List<Stroke> cluster,
+    Rect bounds, {
+    String? preContext,
+  }) async {
+    if (cluster.isEmpty) return '';
+
+    final ink = ink_ml.Ink();
+    double? firstTimestamp;
+    for (final s in cluster) {
+      for (final pt in s.points) {
+        firstTimestamp = firstTimestamp == null
+            ? pt.timestamp
+            : math.min(firstTimestamp, pt.timestamp);
+      }
+    }
+    final baseT = firstTimestamp ?? 0.0;
+
+    // Normalize into a local origin with margin so ML Kit gets clean
+    // positive coordinates regardless of where on the infinite canvas we wrote.
+    const margin = 16.0;
+    var lastT = 0;
+
+    for (final s in cluster) {
+      if (s.points.isEmpty) continue;
+      final mlStroke = ink_ml.Stroke();
+      for (final pt in s.points) {
+        var tMs = ((pt.timestamp - baseT) * 1000.0).round();
+        if (tMs < lastT) tMs = lastT + 1;
+        lastT = tMs;
+        mlStroke.points.add(ink_ml.StrokePoint(
+          x: (pt.x - bounds.left) + margin,
+          y: (pt.y - bounds.top) + margin,
+          t: tMs,
+        ));
+      }
+      if (mlStroke.points.isNotEmpty) {
+        ink.strokes.add(mlStroke);
+      }
+    }
+
+    if (ink.strokes.isEmpty) return '';
+
+    final context = ink_ml.DigitalInkRecognitionContext(
+      preContext: (preContext != null && preContext.isNotEmpty)
+          ? preContext.substring(math.max(0, preContext.length - 24))
+          : null,
+      writingArea: ink_ml.WritingArea(
+        width: math.max(bounds.width + margin * 2, 160.0),
+        height: math.max(bounds.height + margin * 2, 80.0),
+      ),
+    );
+
+    final candidates = await _digitalInkRecognizer.recognize(
+      ink,
+      context: context,
+    );
+    if (candidates.isEmpty) return '';
+    return candidates.first.text.trim();
+  }
+
+  /// Groups strokes into horizontal line clusters (top-to-bottom, splitting
+  /// wide horizontal gaps so side-by-side notes stay separate).
+  List<List<Stroke>> _clusterStrokesByLine(List<Stroke> strokes) {
+    if (strokes.length <= 1) return [strokes];
+
+    final sortedByY = List<Stroke>.from(strokes)
+      ..sort((a, b) => a.bounds.center.dy.compareTo(b.bounds.center.dy));
+
+    final heights = sortedByY.map((s) => s.bounds.height).toList()..sort();
+    final medianH = heights[heights.length ~/ 2];
+    final lineThreshold = math.max(medianH * 0.75, 28.0);
+
+    final lines = <List<Stroke>>[];
+    for (final stroke in sortedByY) {
+      var placed = false;
+      for (final line in lines) {
+        final lineBounds = _unionBounds(line);
+        final verticalOverlap = math.min(lineBounds.bottom, stroke.bounds.bottom) -
+            math.max(lineBounds.top, stroke.bounds.top);
+        final centerDy = (lineBounds.center.dy - stroke.bounds.center.dy).abs();
+        if (verticalOverlap > 6.0 || centerDy <= lineThreshold) {
+          line.add(stroke);
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        lines.add([stroke]);
+      }
+    }
+
+    // Order lines top-to-bottom and split huge horizontal gaps within a line.
+    lines.sort((a, b) =>
+        _unionBounds(a).top.compareTo(_unionBounds(b).top));
+
+    final result = <List<Stroke>>[];
+    for (final line in lines) {
+      line.sort((a, b) => a.bounds.left.compareTo(b.bounds.left));
+      var currentChunk = <Stroke>[line.first];
+      var chunkBounds = line.first.bounds;
+      for (final s in line.skip(1)) {
+        final gap = s.bounds.left - chunkBounds.right;
+        if (gap > math.max(medianH * 3.0, 140.0)) {
+          // Restore chronological stroke order inside each chunk for Digital Ink.
+          currentChunk.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+          result.add(currentChunk);
+          currentChunk = [s];
+          chunkBounds = s.bounds;
+        } else {
+          currentChunk.add(s);
+          chunkBounds = chunkBounds.expandToInclude(s.bounds);
+        }
+      }
+      currentChunk.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+      result.add(currentChunk);
+    }
+
+    return result;
+  }
+
+  /// Avoid turning single straight underlines / dividers into stray symbols.
+  bool _looksLikeNonTextMark(List<Stroke> cluster, Rect bounds, String text) {
+    if (cluster.length != 1) return false;
+    final clean = text.trim();
+    if (clean.length != 1) return false;
+    const dividerSymbols = {'-', '_', '—', '|', '/', '\\', '.'};
+    if (!dividerSymbols.contains(clean)) return false;
+    final aspect = bounds.width / math.max(bounds.height, 1.0);
+    return (bounds.width > 70 && aspect > 4.5) ||
+        (bounds.height > 70 && aspect < 0.22);
+  }
+
+  Rect _unionBounds(List<Stroke> strokes) {
+    var rect = strokes.first.bounds;
+    for (final s in strokes.skip(1)) {
+      rect = rect.expandToInclude(s.bounds);
+    }
+    return rect;
   }
 
   Future<OcrPageResult> recognizePageWithBlocks(
@@ -215,21 +442,11 @@ class HandwritingOcrService {
       );
     }
 
-    final rendered = await _renderStrokesPng(
+    final result = await recognizeStrokeSubset(
       page.strokes,
-      width: 1080,
-      height: 1440,
-      highContrastForOcr: true,
+      tempKey: page.id,
     );
-    if (rendered == null) {
-      return OcrPageResult(
-        fullText: page.searchableText,
-        blocks: const [],
-        strokesBounds: Rect.zero,
-      );
-    }
 
-    final result = await _recognizeRendered(rendered, 'ocr_${page.id}.png');
     page.searchableText = [result.fullText, existingBlocksText]
         .where((s) => s.isNotEmpty)
         .join('\n');
