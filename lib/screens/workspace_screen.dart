@@ -1077,8 +1077,13 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                         child: Icon(Icons.lock_rounded, size: 12),
                                       ),
                                     ConstrainedBox(
-                                      constraints:
-                                          const BoxConstraints(maxWidth: 64),
+                                      constraints: BoxConstraints(
+                                        maxWidth:
+                                            MediaQuery.sizeOf(context).width >=
+                                                    720
+                                                ? 180
+                                                : 64,
+                                      ),
                                       child: Text(
                                         _notebook.title,
                                         overflow: TextOverflow.ellipsis,
@@ -1266,6 +1271,14 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        child: Wrap(
+                          alignment: WrapAlignment.center,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 10,
+                          runSpacing: 6,
+                          children: [
                       GestureDetector(
                         onPanUpdate: (details) {
                           setState(() => _dockOffset += details.delta);
@@ -1433,110 +1446,11 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                   ),
                                 ),
 
-                                Container(
-                                  height: 20,
-                                  width: 1,
-                                  color: const Color(0xFFE2E8F0),
-                                  margin:
-                                      const EdgeInsets.symmetric(horizontal: 6),
-                                ),
-
-                                // 3 Quick-Tap Color Swatches
-                                for (int i = 0; i < _quickColors.length; i++)
-                                  GestureDetector(
-                                    onTap: () {
-                                      setState(() {
-                                        if (_selectedColorSlot == i) {
-                                          _showToolInspector =
-                                              !_showToolInspector;
-                                        } else {
-                                          _selectedColorSlot = i;
-                                          if (_toolMode ==
-                                                  CanvasToolMode
-                                                      .precisionEraser ||
-                                              _toolMode ==
-                                                  CanvasToolMode.strokeEraser) {
-                                            _toolMode = CanvasToolMode.pen;
-                                          }
-                                        }
-                                      });
-                                    },
-                                    child: AnimatedContainer(
-                                      duration:
-                                          const Duration(milliseconds: 140),
-                                      margin: const EdgeInsets.symmetric(
-                                          horizontal: 3),
-                                      width: _selectedColorSlot == i ? 24 : 20,
-                                      height: _selectedColorSlot == i ? 24 : 20,
-                                      decoration: BoxDecoration(
-                                        color: _colorFromHex(_quickColors[i]),
-                                        shape: BoxShape.circle,
-                                        border: Border.all(
-                                          color: _selectedColorSlot == i
-                                              ? const Color(0xFF2563EB)
-                                              : Colors.white,
-                                          width: 2.2,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-
-                                Container(
-                                  height: 20,
-                                  width: 1,
-                                  color: const Color(0xFFE2E8F0),
-                                  margin:
-                                      const EdgeInsets.symmetric(horizontal: 6),
-                                ),
-
-                                // 3 Stroke Width Dots
-                                for (int w = 0; w < _strokePresets.length; w++)
-                                  GestureDetector(
-                                    onTap: () =>
-                                        setState(() => _selectedWidthSlot = w),
-                                    child: Container(
-                                      margin: const EdgeInsets.symmetric(
-                                          horizontal: 2),
-                                      width: 24,
-                                      height: 24,
-                                      decoration: BoxDecoration(
-                                        color: _selectedWidthSlot == w
-                                            ? const Color(0xFFDBEAFE)
-                                            : Colors.transparent,
-                                        shape: BoxShape.circle,
-                                      ),
-                                      child: Center(
-                                        child: Container(
-                                          width: 4.5 + (w * 3.5),
-                                          height: 4.5 + (w * 3.5),
-                                          decoration: BoxDecoration(
-                                            color: fg,
-                                            shape: BoxShape.circle,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-
-
-                                IconButton(
-                                  visualDensity: VisualDensity.compact,
-                                  tooltip: 'Palette, Brush, Fonts & Tilt',
-                                  onPressed: () => setState(() =>
-                                      _showToolInspector = !_showToolInspector),
-                                  icon: Icon(
-                                    _showToolInspector
-                                        ? Icons.expand_less_rounded
-                                        : Icons.tune_rounded,
-                                    size: 18,
-                                  ),
-                                ),
                               ],
                             ),
                           ),
                         ),
                       ),
-                      const SizedBox(height: 6),
                       // Always-visible CollaNote Liquid Glass Color & Thickness Capsule
                       _glassPill(
                         padding: const EdgeInsets.symmetric(
@@ -1644,6 +1558,9 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                 ),
                               ),
                             ),
+                          ],
+                        ),
+                      ),
                           ],
                         ),
                       ),

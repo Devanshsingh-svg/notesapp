@@ -1201,12 +1201,19 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
               children: [
                 if (isWide)
                   NavigationRail(
+                    extended: MediaQuery.sizeOf(context).width >= 1000,
+                    minWidth: 88,
+                    minExtendedWidth: 210,
                     selectedIndex: _navIndex,
                     onDestinationSelected: (i) => setState(() => _navIndex = i),
-                    labelType: NavigationRailLabelType.all,
+                    labelType: MediaQuery.sizeOf(context).width >= 1000
+                        ? NavigationRailLabelType.none
+                        : NavigationRailLabelType.all,
+                    indicatorColor:
+                        const Color(0xFF3B82F6).withValues(alpha: 0.14),
                     backgroundColor: isDark
                         ? const Color(0xFF131720)
-                        : Colors.white.withValues(alpha: 0.9),
+                        : Colors.white.withValues(alpha: 0.92),
                     destinations: [
                       NavigationRailDestination(
                         icon: const Icon(Icons.schedule_rounded),
