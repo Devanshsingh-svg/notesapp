@@ -806,12 +806,12 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                   ),
                 )
               : GridView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 92),
+                  padding: const EdgeInsets.fromLTRB(18, 12, 18, 100),
                   gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                    maxCrossAxisExtent: 230,
-                    childAspectRatio: 0.85,
-                    crossAxisSpacing: 14,
-                    mainAxisSpacing: 14,
+                    maxCrossAxisExtent: 195,
+                    childAspectRatio: 0.74,
+                    crossAxisSpacing: 16,
+                    mainAxisSpacing: 18,
                   ),
                   itemCount: items.length,
                   itemBuilder: (_, idx) {
@@ -825,71 +825,149 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                         row['cover_color_hex'] as String? ?? '#2563EB');
                     final selected = _selectedNotebookIds.contains(id);
 
-                    return Card(
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(18),
-                        side: BorderSide(
-                          color: selected
-                              ? Theme.of(context).colorScheme.primary
-                              : Theme.of(context).colorScheme.outlineVariant,
-                          width: selected ? 2.4 : 1,
-                        ),
-                      ),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(18),
-                        onTap: () => _openNotebookRow(row),
-                        onLongPress: () {
-                          setState(() {
-                            _multiSelectMode = true;
-                            _selectedNotebookIds.add(id);
-                          });
-                        },
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Expanded(
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  color: coverColor.withValues(alpha: 0.14),
-                                  borderRadius: const BorderRadius.vertical(
-                                    top: Radius.circular(17),
-                                  ),
+                    final isDark =
+                        Theme.of(context).brightness == Brightness.dark;
+                    final coverDark =
+                        Color.lerp(coverColor, Colors.black, 0.28)!;
+                    final coverLight =
+                        Color.lerp(coverColor, Colors.white, 0.14)!;
+
+                    return GestureDetector(
+                      onTap: () => _openNotebookRow(row),
+                      onLongPress: () {
+                        setState(() {
+                          _multiSelectMode = true;
+                          _selectedNotebookIds.add(id);
+                        });
+                      },
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(
+                            child: Container(
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(16),
+                                gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [coverLight, coverColor, coverDark],
                                 ),
+                                border: selected
+                                    ? Border.all(
+                                        color: const Color(0xFF3B82F6),
+                                        width: 3,
+                                      )
+                                    : Border.all(
+                                        color: Colors.black
+                                            .withValues(alpha: 0.08),
+                                        width: 1,
+                                      ),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: coverColor.withValues(
+                                        alpha: isDark ? 0.25 : 0.22),
+                                    blurRadius: 14,
+                                    offset: const Offset(0, 6),
+                                  ),
+                                ],
+                              ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(15),
                                 child: Stack(
                                   children: [
+                                    // Bound notebook spine
                                     Positioned(
                                       left: 0,
                                       top: 0,
                                       bottom: 0,
-                                      width: 14,
+                                      width: 15,
                                       child: Container(
                                         decoration: BoxDecoration(
-                                          color: coverColor,
-                                          borderRadius: const BorderRadius.only(
-                                            topLeft: Radius.circular(17),
+                                          color: Colors.black
+                                              .withValues(alpha: 0.22),
+                                          border: Border(
+                                            right: BorderSide(
+                                              color: Colors.white
+                                                  .withValues(alpha: 0.22),
+                                              width: 1,
+                                            ),
                                           ),
                                         ),
                                       ),
                                     ),
+                                    // Paper page-edge accent on right
+                                    Positioned(
+                                      right: 0,
+                                      top: 8,
+                                      bottom: 8,
+                                      width: 4,
+                                      child: Container(
+                                        decoration: BoxDecoration(
+                                          color: Colors.white
+                                              .withValues(alpha: 0.55),
+                                          borderRadius:
+                                              const BorderRadius.horizontal(
+                                            left: Radius.circular(3),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    // Centered CollaNote-style cover label
                                     Center(
-                                      child: Icon(
-                                        locked
-                                            ? Icons.lock_rounded
-                                            : Icons.menu_book_rounded,
-                                        size: 38,
-                                        color: coverColor,
+                                      child: Container(
+                                        margin: const EdgeInsets.fromLTRB(
+                                            24, 18, 16, 18),
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 10, vertical: 10),
+                                        decoration: BoxDecoration(
+                                          color: Colors.white
+                                              .withValues(alpha: 0.90),
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                        ),
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              locked
+                                                  ? Icons.lock_rounded
+                                                  : Icons.auto_stories_rounded,
+                                              size: 22,
+                                              color: coverColor,
+                                            ),
+                                            const SizedBox(height: 5),
+                                            Text(
+                                              title,
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              textAlign: TextAlign.center,
+                                              style: const TextStyle(
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w700,
+                                                color: Color(0xFF1E293B),
+                                                height: 1.2,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                     if (_multiSelectMode)
                                       Positioned(
                                         top: 8,
-                                        right: 8,
-                                        child: Icon(
-                                          selected
-                                              ? Icons.check_circle_rounded
-                                              : Icons.radio_button_unchecked,
-                                          color: coverColor,
+                                        right: 10,
+                                        child: Container(
+                                          decoration: const BoxDecoration(
+                                            color: Colors.white,
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: Icon(
+                                            selected
+                                                ? Icons.check_circle_rounded
+                                                : Icons.radio_button_unchecked,
+                                            color: coverColor,
+                                            size: 22,
+                                          ),
                                         ),
                                       )
                                     else
@@ -898,6 +976,7 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                                         right: 4,
                                         child: PopupMenuButton<String>(
                                           iconSize: 18,
+                                          iconColor: Colors.white,
                                           onSelected: (v) async {
                                             if (v == 'move') {
                                               await _moveToFolderDialog([id]);
@@ -922,7 +1001,8 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                                                   ),
                                                   PopupMenuItem(
                                                     value: 'delete',
-                                                    child: Text('Delete Forever',
+                                                    child: Text(
+                                                        'Delete Forever',
                                                         style: TextStyle(
                                                             color: Colors.red)),
                                                   ),
@@ -946,30 +1026,33 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                                 ),
                               ),
                             ),
-                            Padding(
-                              padding: const EdgeInsets.all(10),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 13.5),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13.5,
                                   ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    '$pages page${pages == 1 ? '' : 's'}${locked ? ' • Locked' : ''}',
-                                    style:
-                                        Theme.of(context).textTheme.bodySmall,
-                                  ),
-                                ],
-                              ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '$pages page${pages == 1 ? '' : 's'}${locked ? ' • Locked' : ''}',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(fontSize: 11.5),
+                                ),
+                              ],
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     );
                   },
@@ -982,12 +1065,56 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
   @override
   Widget build(BuildContext context) {
     final isWide = MediaQuery.sizeOf(context).width >= 720;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final sectionTitles = [
+      _s.recentNotes,
+      _s.folders,
+      _s.templates,
+      _s.trash,
+    ];
 
     return Scaffold(
+      backgroundColor:
+          isDark ? const Color(0xFF0E1117) : const Color(0xFFF4F6FB),
       appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
         title: _multiSelectMode
-            ? Text('${_selectedNotebookIds.length} selected')
-            : const Text('CollaNote Studio'),
+            ? Text(
+                '${_selectedNotebookIds.length} selected',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              )
+            : Row(
+                children: [
+                  Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(9),
+                      gradient: const LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [Color(0xFF3B82F6), Color(0xFF7C3AED)],
+                      ),
+                    ),
+                    child: const Icon(
+                      Icons.edit_note_rounded,
+                      color: Colors.white,
+                      size: 19,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    sectionTitles[_navIndex],
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 20,
+                      letterSpacing: -0.3,
+                    ),
+                  ),
+                ],
+              ),
         actions: [
           if (_multiSelectMode) ...[
             IconButton(
@@ -1035,7 +1162,7 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
             IconButton(
               tooltip: _s.newNotebook,
               onPressed: _newNotebookDialog,
-              icon: const Icon(Icons.add_box_outlined),
+              icon: const Icon(Icons.add_circle_outline_rounded),
             ),
             IconButton(
               tooltip: _s.settings,
@@ -1045,14 +1172,24 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
           ],
         ],
         bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(52),
+          preferredSize: const Size.fromHeight(54),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
             child: SearchBar(
-              hintText: 'Filter notebooks...',
-              leading: const Icon(Icons.search),
+              hintText: 'Search notes, folders, PDFs...',
+              leading: const Icon(Icons.search_rounded, size: 20),
+              backgroundColor: WidgetStatePropertyAll(
+                isDark ? const Color(0xFF1A202C) : Colors.white,
+              ),
+              side: WidgetStatePropertyAll(
+                BorderSide(
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.08)
+                      : Colors.black.withValues(alpha: 0.06),
+                ),
+              ),
               elevation: const WidgetStatePropertyAll(0),
-              constraints: const BoxConstraints(minHeight: 40, maxHeight: 40),
+              constraints: const BoxConstraints(minHeight: 42, maxHeight: 42),
               onChanged: (v) => setState(() => _searchQuery = v),
             ),
           ),
@@ -1067,6 +1204,9 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                     selectedIndex: _navIndex,
                     onDestinationSelected: (i) => setState(() => _navIndex = i),
                     labelType: NavigationRailLabelType.all,
+                    backgroundColor: isDark
+                        ? const Color(0xFF131720)
+                        : Colors.white.withValues(alpha: 0.9),
                     destinations: [
                       NavigationRailDestination(
                         icon: const Icon(Icons.schedule_rounded),
@@ -1095,32 +1235,94 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
             ),
       bottomNavigationBar: isWide
           ? null
-          : NavigationBar(
-              selectedIndex: _navIndex,
-              onDestinationSelected: (i) => setState(() => _navIndex = i),
-              destinations: [
-                NavigationDestination(
-                  icon: const Icon(Icons.schedule_rounded),
-                  label: _s.recentNotes,
+          : Container(
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF151922) : Colors.white,
+                border: Border(
+                  top: BorderSide(
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.08)
+                        : Colors.black.withValues(alpha: 0.06),
+                  ),
                 ),
-                NavigationDestination(
-                  icon: const Icon(Icons.folder_outlined),
-                  label: _s.folders,
-                ),
-                NavigationDestination(
-                  icon: const Icon(Icons.dashboard_customize_outlined),
-                  label: _s.templates,
-                ),
-                NavigationDestination(
-                  icon: const Icon(Icons.delete_outline_rounded),
-                  label: _s.trash,
-                ),
-              ],
+              ),
+              child: NavigationBar(
+                height: 66,
+                backgroundColor: Colors.transparent,
+                elevation: 0,
+                indicatorColor:
+                    const Color(0xFF3B82F6).withValues(alpha: 0.14),
+                selectedIndex: _navIndex,
+                onDestinationSelected: (i) => setState(() => _navIndex = i),
+                destinations: [
+                  NavigationDestination(
+                    icon: const Icon(Icons.schedule_rounded),
+                    selectedIcon: const Icon(Icons.schedule_rounded,
+                        color: Color(0xFF3B82F6)),
+                    label: _s.recentNotes,
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.folder_outlined),
+                    selectedIcon: const Icon(Icons.folder_rounded,
+                        color: Color(0xFF3B82F6)),
+                    label: _s.folders,
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.dashboard_customize_outlined),
+                    selectedIcon: const Icon(Icons.dashboard_customize_rounded,
+                        color: Color(0xFF3B82F6)),
+                    label: _s.templates,
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.delete_outline_rounded),
+                    selectedIcon: const Icon(Icons.delete_rounded,
+                        color: Color(0xFF3B82F6)),
+                    label: _s.trash,
+                  ),
+                ],
+              ),
             ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _createQuickNote(),
-        icon: const Icon(Icons.bolt_rounded),
-        label: Text(_s.quickNote),
+      floatingActionButton: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(28),
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF3B82F6), Color(0xFF7C3AED)],
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFF4F46E5).withValues(alpha: 0.35),
+              blurRadius: 16,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(28),
+            onTap: () => _createQuickNote(),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.bolt_rounded, color: Colors.white, size: 20),
+                  const SizedBox(width: 8),
+                  Text(
+                    _s.quickNote,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 14.5,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

@@ -946,17 +946,19 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
       padding: padding ?? const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
         color: isDark
-            ? const Color(0xEA1E293B)
-            : Colors.white.withValues(alpha: 0.94),
+            ? const Color(0xEC161B26)
+            : Colors.white.withValues(alpha: 0.92),
         borderRadius: BorderRadius.circular(24),
         border: Border.all(
-          color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.10)
+              : Colors.black.withValues(alpha: 0.06),
         ),
-        boxShadow: const [
+        boxShadow: [
           BoxShadow(
-            color: Color(0x1A0F172A),
-            blurRadius: 12,
-            offset: Offset(0, 4),
+            color: Colors.black.withValues(alpha: isDark ? 0.32 : 0.08),
+            blurRadius: 16,
+            offset: const Offset(0, 4),
           ),
         ],
       ),
@@ -1317,10 +1319,27 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                       padding: const EdgeInsets.symmetric(
                                           horizontal: 7, vertical: 6),
                                       decoration: BoxDecoration(
-                                        color: _autoConvertToFont
-                                            ? const Color(0xFF2563EB)
-                                            : Colors.transparent,
+                                        gradient: _autoConvertToFont
+                                            ? const LinearGradient(
+                                                begin: Alignment.topLeft,
+                                                end: Alignment.bottomRight,
+                                                colors: [
+                                                  Color(0xFF3B82F6),
+                                                  Color(0xFF7C3AED),
+                                                ],
+                                              )
+                                            : null,
                                         borderRadius: BorderRadius.circular(16),
+                                        boxShadow: _autoConvertToFont
+                                            ? [
+                                                BoxShadow(
+                                                  color: const Color(0xFF4F46E5)
+                                                      .withValues(alpha: 0.30),
+                                                  blurRadius: 6,
+                                                  offset: const Offset(0, 2),
+                                                ),
+                                              ]
+                                            : null,
                                       ),
                                       child: Icon(
                                         Icons.text_fields_rounded,
@@ -1333,6 +1352,15 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                       ),
                                     ),
                                   ),
+                                ),
+                                Container(
+                                  width: 1,
+                                  height: 18,
+                                  margin:
+                                      const EdgeInsets.symmetric(horizontal: 4),
+                                  color: isDark
+                                      ? Colors.white12
+                                      : const Color(0xFFE2E8F0),
                                 ),
                                 _toolButton(
                                   mode: CanvasToolMode.precisionEraser,
@@ -1972,8 +2000,23 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
           duration: const Duration(milliseconds: 140),
           padding: const EdgeInsets.all(7),
           decoration: BoxDecoration(
-            color: isSelected ? const Color(0xFF2563EB) : Colors.transparent,
+            gradient: isSelected
+                ? const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF3B82F6), Color(0xFF7C3AED)],
+                  )
+                : null,
             borderRadius: BorderRadius.circular(16),
+            boxShadow: isSelected
+                ? [
+                    BoxShadow(
+                      color: const Color(0xFF4F46E5).withValues(alpha: 0.30),
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
+                    ),
+                  ]
+                : null,
           ),
           child: Icon(
             icon,
