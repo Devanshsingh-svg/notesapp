@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -944,26 +945,35 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
   Widget _glassPill({required Widget child, EdgeInsetsGeometry? padding}) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
-      padding: padding ?? const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: isDark
-            ? const Color(0xEC161B26)
-            : Colors.white.withValues(alpha: 0.92),
         borderRadius: BorderRadius.circular(24),
         border: Border.all(
           color: isDark
-              ? Colors.white.withValues(alpha: 0.10)
-              : Colors.black.withValues(alpha: 0.06),
+              ? Colors.white.withValues(alpha: 0.14)
+              : Colors.white.withValues(alpha: 0.85),
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.32 : 0.08),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
+            color: Colors.black.withValues(alpha: isDark ? 0.34 : 0.09),
+            blurRadius: 18,
+            offset: const Offset(0, 6),
           ),
         ],
       ),
-      child: child,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(24),
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: Container(
+            padding: padding ??
+                const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            color: isDark
+                ? const Color(0xBD161B26)
+                : Colors.white.withValues(alpha: 0.78),
+            child: child,
+          ),
+        ),
+      ),
     );
   }
 
@@ -1068,7 +1078,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                       ),
                                     ConstrainedBox(
                                       constraints:
-                                          const BoxConstraints(maxWidth: 88),
+                                          const BoxConstraints(maxWidth: 64),
                                       child: Text(
                                         _notebook.title,
                                         overflow: TextOverflow.ellipsis,
@@ -1524,6 +1534,117 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                               ],
                             ),
                           ),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      // Always-visible CollaNote Liquid Glass Color & Thickness Capsule
+                      _glassPill(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 4),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (int i = 0; i < _quickColors.length; i++)
+                              GestureDetector(
+                                onTap: () => setState(() {
+                                  _selectedColorSlot = i;
+                                  if (_toolMode ==
+                                          CanvasToolMode.precisionEraser ||
+                                      _toolMode ==
+                                          CanvasToolMode.strokeEraser) {
+                                    _toolMode = CanvasToolMode.pen;
+                                  }
+                                }),
+                                child: Container(
+                                  margin: const EdgeInsets.symmetric(
+                                      horizontal: 3),
+                                  width: 21,
+                                  height: 21,
+                                  decoration: BoxDecoration(
+                                    color: _colorFromHex(_quickColors[i]),
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: _selectedColorSlot == i
+                                          ? Colors.white
+                                          : Colors.black.withValues(alpha: 0.10),
+                                      width: _selectedColorSlot == i ? 2.2 : 1,
+                                    ),
+                                    boxShadow: _selectedColorSlot == i
+                                        ? [
+                                            BoxShadow(
+                                              color:
+                                                  _colorFromHex(_quickColors[i])
+                                                      .withValues(alpha: 0.65),
+                                              blurRadius: 6,
+                                            ),
+                                          ]
+                                        : null,
+                                  ),
+                                ),
+                              ),
+                            Container(
+                              width: 1,
+                              height: 16,
+                              margin: const EdgeInsets.symmetric(horizontal: 6),
+                              color: isDark
+                                  ? Colors.white12
+                                  : const Color(0xFFCBD5E1),
+                            ),
+                            for (int w = 0; w < _strokePresets.length; w++)
+                              GestureDetector(
+                                onTap: () =>
+                                    setState(() => _selectedWidthSlot = w),
+                                child: Container(
+                                  margin: const EdgeInsets.symmetric(
+                                      horizontal: 2),
+                                  width: 22,
+                                  height: 22,
+                                  decoration: BoxDecoration(
+                                    color: _selectedWidthSlot == w
+                                        ? const Color(0xFF3B82F6)
+                                            .withValues(alpha: 0.16)
+                                        : Colors.transparent,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Center(
+                                    child: Container(
+                                      width: 4.5 + (w * 3.2),
+                                      height: 4.5 + (w * 3.2),
+                                      decoration: BoxDecoration(
+                                        color: fg,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            const SizedBox(width: 4),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () => setState(() =>
+                                  _showToolInspector = !_showToolInspector),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: _showToolInspector
+                                      ? const Color(0xFF3B82F6)
+                                          .withValues(alpha: 0.16)
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Icon(
+                                  _showToolInspector
+                                      ? Icons.expand_less_rounded
+                                      : Icons.tune_rounded,
+                                  size: 16,
+                                  color: _showToolInspector
+                                      ? const Color(0xFF2563EB)
+                                      : fg,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
 
