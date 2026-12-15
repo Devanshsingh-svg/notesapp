@@ -2,6 +2,7 @@
 
 import 'engine/input_controller.dart';
 import 'models/notebook_models.dart';
+import 'persistence/notebook_repository.dart';
 import 'services/cnote_package_service.dart';
 import 'services/handwriting_ocr_service.dart';
 import 'services/notebook_search_service.dart';
@@ -42,9 +43,11 @@ class CollaNoteWorkspaceScreen extends StatefulWidget {
 class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey();
   final GlobalKey<InfiniteNoteCanvasState> _canvasKey = GlobalKey();
+  final NotebookRepository _repo = NotebookRepository.instance;
 
   late Notebook _notebook;
   int _activePageIndex = 0;
+  bool _isLoading = true;
 
   CanvasToolMode _toolMode = CanvasToolMode.pen;
   final List<String> _quickColors = ['#111827', '#2563EB', '#DC2626'];
@@ -63,7 +66,6 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
 
   DrawingInputMode _inputMode = DrawingInputMode.universalStylus;
   double _simulatedTiltDegrees = 90.0;
-  double _currentZoom = 1.0;
   bool _isRunningOcr = false;
 
   // Draggable / dockable floating CollaNote tool capsule offset
@@ -73,8 +75,33 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
   @override
   void initState() {
     super.initState();
+    _loadOrCreateNotebook();
+  }
+
+  @override
+  void dispose() {
+    _repo.close();
+    super.dispose();
+  }
+
+  /// Load the most recently modified notebook, or create a default one if none
+  /// exist yet. Persists the default immediately so it survives restarts.
+  Future<void> _loadOrCreateNotebook() async {
+    final notebooks = await _repo.listNotebooks();
+    if (notebooks.isNotEmpty) {
+      final latest = notebooks.first;
+      final loaded = await _repo.loadNotebook(latest['id'] as String);
+      if (mounted) {
+        setState(() {
+          _notebook = loaded!;
+          _isLoading = false;
+        });
+      }
+      return;
+    }
+
     _notebook = Notebook(
-      id: 'nb_\',
+      id: 'nb_',
       title: 'Lecture & Study Notes',
       creationDate: DateTime.now(),
       modificationDate: DateTime.now(),
@@ -91,6 +118,17 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
         ),
       ],
     );
+    await _repo.saveNotebook(_notebook);
+    if (mounted) {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  /// Persist the current notebook to SQLite. Call after any mutation.
+  Future<void> _saveNotebook() async {
+    _notebook.modificationDate = DateTime.now();
+    await _repo.saveNotebook(_notebook);
+    await NotebookSearchService.instance.indexNotebook(_notebook);
   }
 
   NotePage get _activePage => _notebook.pages[_activePageIndex];
@@ -117,10 +155,11 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () {
+            onPressed: () async {
               final next = ctrl.text.trim();
               if (next.isNotEmpty) {
                 setState(() => _notebook.title = next);
+                await _saveNotebook();
               }
               Navigator.pop(ctx);
             },
@@ -131,12 +170,12 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
     );
   }
 
-  void _addPage() {
+  Future<void> _addPage() async {
     final newIdx = _notebook.pages.length;
     setState(() {
       _notebook.pages.add(
         NotePage(
-          id: 'page_\',
+          id: 'page_',
           pageIndex: newIdx,
           paperConfig: _activePage.paperConfig.copyWith(),
           strokes: [],
@@ -144,19 +183,20 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
       );
       _activePageIndex = newIdx;
     });
+    await _saveNotebook();
   }
 
-  void _duplicatePage(int index) {
+  Future<void> _duplicatePage(int index) async {
     final source = _notebook.pages[index];
     final clonedStrokes = source.strokes
         .asMap()
         .entries
         .map((e) => e.value.cloneWithNewId(
-            '\_copy_\_\'))
+            '_copy_'))
         .toList();
 
     final copy = NotePage(
-      id: 'page_\',
+      id: 'page_',
       pageIndex: index + 1,
       paperConfig: source.paperConfig.copyWith(),
       strokes: clonedStrokes,
@@ -171,9 +211,10 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
       _activePageIndex = index + 1;
     });
     NotebookSearchService.instance.indexPage(_notebook, copy);
+    await _saveNotebook();
   }
 
-  void _deletePage(int index) {
+  Future<void> _deletePage(int index) async {
     if (_notebook.pages.length <= 1) return;
     setState(() {
       _notebook.pages.removeAt(index);
@@ -184,6 +225,7 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
         _activePageIndex = _notebook.pages.length - 1;
       }
     });
+    await _saveNotebook();
   }
 
   Future<void> _runHandwritingOcr() async {
@@ -192,13 +234,14 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
     try {
       final text = await HandwritingOcrService.instance
           .recognizeAndIndexPage(_notebook, _activePage);
+      await _saveNotebook();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           behavior: SnackBarBehavior.floating,
           content: Text(
             text.isEmpty
-                ? 'No handwriting detected on Page \.'
+                ? 'No handwriting detected on Page '
                 : 'Indexed OCR: "\"',
           ),
         ),
@@ -206,7 +249,7 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('OCR error: \')),
+        SnackBar(content: Text('OCR error: ')),
       );
     } finally {
       if (mounted) setState(() => _isRunningOcr = false);
@@ -258,9 +301,9 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                             final hit = hits[idx];
                             return ListTile(
                               leading: CircleAvatar(
-                                child: Text('\'),
+                                child: Text(''),
                               ),
-                              title: Text('Page \'),
+                              title: Text('Page '),
                               subtitle: Text(
                                 hit.snippet.isEmpty
                                     ? hit.notebookTitle
@@ -341,7 +384,7 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                         onTap: () {
                           setState(() {
                             _activePage.paperConfig = _activePage.paperConfig
-                                .copyWith(backgroundColorHex: tint.\);
+                                .copyWith(backgroundColorHex: tint.$1);
                           });
                           setSheetState(() {});
                         },
@@ -349,11 +392,11 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                           width: 32,
                           height: 32,
                           decoration: BoxDecoration(
-                            color: _colorFromHex(tint.\),
+                            color: _colorFromHex(tint.$1),
                             shape: BoxShape.circle,
                             border: Border.all(
                               color: _activePage.paperConfig.backgroundColorHex ==
-                                      tint.\
+                                      tint.$1
                                   ? const Color(0xFF2563EB)
                                   : Colors.black26,
                               width: 2.2,
@@ -399,10 +442,11 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
   Future<void> _exportCnote() async {
     try {
       await CnotePackageService.instance.exportAndShare(_notebook);
+      await _saveNotebook();
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Export error: \')),
+        SnackBar(content: Text('Export error: ')),
       );
     }
   }
@@ -415,6 +459,7 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
           _notebook = imported;
           _activePageIndex = 0;
         });
+        await _saveNotebook();
         _canvasKey.currentState?.refreshFromModel();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Imported "\"')),
@@ -423,14 +468,14 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Import error: \')),
+        SnackBar(content: Text('Import error: ')),
       );
     }
   }
 
   Color _colorFromHex(String hex) {
     final clean = hex.replaceAll('#', '').trim();
-    return Color(int.parse('FF\', radix: 16));
+    return Color(int.parse('FF$clean', radix: 16));
   }
 
   Widget _glassPill({required Widget child, EdgeInsetsGeometry? padding}) {
@@ -458,6 +503,12 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
     final canUndo = _canvasKey.currentState?.canUndo ?? false;
     final canRedo = _canvasKey.currentState?.canRedo ?? false;
 
+    if (_isLoading) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+
     return Scaffold(
       key: _scaffoldKey,
       backgroundColor: const Color(0xFFF1F5F9),
@@ -482,8 +533,11 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                 lineWidth: _activeLineWidth,
                 inputMode: _inputMode,
                 simulatedTiltDegrees: _simulatedTiltDegrees,
-                onHistoryChanged: () => setState(() {}),
-                onZoomChanged: (z) => setState(() => _currentZoom = z),
+                onHistoryChanged: () {
+                  setState(() {});
+                  _saveNotebook();
+                },
+                onZoomChanged: (z) => setState(() {}),
               ),
             ),
 
@@ -840,7 +894,7 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                                         size: 16),
                                     const SizedBox(width: 6),
                                     Text(
-                                      'Tilt: \°',
+                                      'Tilt: $_simulatedTiltDegrees°',
                                       style: const TextStyle(
                                         fontWeight: FontWeight.w600,
                                         fontSize: 12,
@@ -879,7 +933,7 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      'Page \ / \',
+                      'Page ${_activePageIndex + 1} / ${_notebook.pages.length}',
                       style: const TextStyle(
                         fontWeight: FontWeight.w600,
                         fontSize: 12.5,
@@ -911,7 +965,8 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                   child: Text(
-                    '\%',
+                    '%'
+                    ,
                     style: const TextStyle(
                       fontWeight: FontWeight.w600,
                       fontSize: 12.5,

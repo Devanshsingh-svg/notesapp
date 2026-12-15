@@ -1,8 +1,11 @@
-﻿import 'dart:math' as math;
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../canvas/canvas_renderer.dart';
+import '../canvas/stroke_spatial_index.dart';
+import '../canvas/stroke_tile_cache.dart';
 import '../engine/input_controller.dart';
 import '../engine/stroke_tessellator.dart';
 import '../models/notebook_models.dart';
@@ -45,7 +48,6 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
   final InputTouchFilter _touchFilter = InputTouchFilter();
   final VelocityPressureEstimator _pressureEstimator = VelocityPressureEstimator();
 
-  ui.FragmentProgram? _grainProgram;
   ui.FragmentShader? _grainShader;
 
   Offset _cameraOffset = Offset.zero;
@@ -53,38 +55,44 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
   Offset _focalStart = Offset.zero;
   Offset _offsetStart = Offset.zero;
   double _zoomStart = 1.0;
+  Size _screenSize = Size.zero;
 
-  ui.Vertices? _crispCommittedVertices;
-  ui.Vertices? _tiltedCommittedVertices;
+  /// Committed strokes are rasterized into tiles; the live stroke is drawn
+  /// incrementally on top.
   ui.Vertices? _activeVertices;
-
   Stroke? _currentStroke;
   Offset? _eraserCursorWorld;
 
-  final List<List<Stroke>> _undoStack = [];
-  final List<List<Stroke>> _redoStack = [];
+  final StrokeSpatialIndex _spatialIndex = StrokeSpatialIndex();
+  late final StrokeTileCache _tileCache;
+  final Set<TileKey> _pendingTiles = {};
+
+  int _zoomBucket = 0;
 
   bool get canUndo => _undoStack.isNotEmpty;
   bool get canRedo => _redoStack.isNotEmpty;
   double get zoom => _zoom;
 
+  final List<List<Stroke>> _undoStack = [];
+  final List<List<Stroke>> _redoStack = [];
+
   @override
   void initState() {
     super.initState();
+    _tileCache = StrokeTileCache(rasterize: _rasterizeTile);
     _loadGrainShader();
-    _rebuildCommittedMeshes();
+    _rebuildIndex();
   }
 
   @override
   void didUpdateWidget(covariant InfiniteNoteCanvas oldWidget) {
     super.didUpdateWidget(oldWidget);
     _touchFilter.inputMode = widget.inputMode;
-    if (oldWidget.page.id != widget.page.id) {
-      _undoStack.clear();
-      _redoStack.clear();
-      _currentStroke = null;
-      _activeVertices = null;
-      _rebuildCommittedMeshes();
+    final bucket = _bucketForZoom(_zoom);
+    if (oldWidget.page.id != widget.page.id || bucket != _zoomBucket) {
+      _zoomBucket = bucket;
+      _pendingTiles.clear();
+      _rebuildIndex();
     }
   }
 
@@ -93,51 +101,95 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
       final program = await ui.FragmentProgram.fromAsset('shaders/paper_grain.frag');
       if (mounted) {
         setState(() {
-          _grainProgram = program;
           _grainShader = program.fragmentShader();
         });
       }
     } catch (e) {
-      debugPrint('Paper grain shader fallback active: \');
+      debugPrint('Paper grain shader fallback active: $e');
     }
   }
 
   Offset _screenToWorld(Offset screenPos) => (screenPos - _cameraOffset) / _zoom;
 
+  int _bucketForZoom(double z) => (z * 4).round().clamp(0, 6);
+
+  Rect _visibleWorld() => Rect.fromLTWH(
+        -_cameraOffset.dx / _zoom,
+        -_cameraOffset.dy / _zoom,
+        _screenSize.width / _zoom,
+        _screenSize.height / _zoom,
+      );
+
   void resetZoom() {
     setState(() {
       _cameraOffset = Offset.zero;
       _zoom = 1.0;
+      _zoomBucket = _bucketForZoom(1.0);
     });
     widget.onZoomChanged?.call(1.0);
+    _pendingTiles.clear();
+    _rebuildIndex();
   }
 
   void refreshFromModel() {
-    _rebuildCommittedMeshes();
+    _rebuildIndex();
     setState(() {});
   }
 
-  void _rebuildCommittedMeshes() {
-    final crispStrokes = <Stroke>[];
-    final tiltedStrokes = <Stroke>[];
-
+  /// Rebuild the spatial index from the current page and drop stale tiles.
+  void _rebuildIndex() {
+    _tileCache.disposePage(widget.page.id);
+    _spatialIndex.clear();
     for (final s in widget.page.strokes) {
-      if (s.hasTiltShading) {
-        tiltedStrokes.add(s);
-      } else {
-        crispStrokes.add(s);
-      }
+      _spatialIndex.insert(s);
     }
+    _ensureTiles(_visibleWorld());
+  }
 
-    _crispCommittedVertices = StrokeTessellator.tessellateBatch(crispStrokes);
-    _tiltedCommittedVertices = StrokeTessellator.tessellateBatch(tiltedStrokes);
+  /// Mark every tile overlapping [worldRect] dirty so it gets re-rasterized.
+  void _markDirty(Rect worldRect) {
+    _tileCache.markDirty(widget.page.id, worldRect);
+    _ensureTiles(_visibleWorld());
+  }
+
+  /// Kick off rasterization for any visible tile that isn't resident or already
+  /// pending. Completed tiles trigger a repaint via [setState].
+  void _ensureTiles(Rect visibleWorld) {
+    if (_screenSize.isEmpty) return;
+    final tx0 = StrokeTileCache.tileCoord(visibleWorld.left);
+    final ty0 = StrokeTileCache.tileCoord(visibleWorld.top);
+    final tx1 = StrokeTileCache.tileCoord(visibleWorld.right);
+    final ty1 = StrokeTileCache.tileCoord(visibleWorld.bottom);
+    var scheduled = 0;
+    for (var ty = ty0; ty <= ty1; ty++) {
+      for (var tx = tx0; tx <= tx1; tx++) {
+        if (scheduled > 16) break;
+        final key = TileKey(
+          pageId: widget.page.id,
+          tileX: tx,
+          tileY: ty,
+          zoomBucket: _zoomBucket,
+        );
+        if (_tileCache.resident(key) != null || _pendingTiles.contains(key)) {
+          continue;
+        }
+        _pendingTiles.add(key);
+        scheduled++;
+        _tileCache.getTile(key).then((_) {
+          if (!mounted) return;
+          _pendingTiles.remove(key);
+          setState(() {});
+        });
+      }
+      if (scheduled > 16) break;
+    }
   }
 
   void undo() {
     if (_undoStack.isEmpty) return;
     _redoStack.add(List<Stroke>.from(widget.page.strokes));
     widget.page.strokes = _undoStack.removeLast();
-    _rebuildCommittedMeshes();
+    _rebuildIndex();
     widget.onHistoryChanged();
     setState(() {});
   }
@@ -146,7 +198,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     if (_redoStack.isEmpty) return;
     _undoStack.add(List<Stroke>.from(widget.page.strokes));
     widget.page.strokes = _redoStack.removeLast();
-    _rebuildCommittedMeshes();
+    _rebuildIndex();
     widget.onHistoryChanged();
     setState(() {});
   }
@@ -156,7 +208,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     _undoStack.add(List<Stroke>.from(widget.page.strokes));
     _redoStack.clear();
     widget.page.strokes = [];
-    _rebuildCommittedMeshes();
+    _rebuildIndex();
     widget.onHistoryChanged();
     setState(() {});
   }
@@ -250,12 +302,14 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     }
 
     if (_currentStroke != null) {
+      final stroke = _currentStroke!;
       _undoStack.add(List<Stroke>.from(widget.page.strokes));
       _redoStack.clear();
-      widget.page.strokes.add(_currentStroke!);
+      widget.page.strokes.add(stroke);
+      _spatialIndex.insert(stroke);
+      _markDirty(stroke.bounds);
       _currentStroke = null;
       _activeVertices = null;
-      _rebuildCommittedMeshes();
       widget.onHistoryChanged();
       setState(() {});
     }
@@ -270,57 +324,85 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
   }
 
   void _applyEraser(Offset worldPos) {
-    final previous = List<Stroke>.from(widget.page.strokes);
     final radius = 18.0 / _zoom;
     final hitBox = Rect.fromCircle(center: worldPos, radius: radius);
 
+    final previous = List<Stroke>.from(widget.page.strokes);
+
     if (widget.toolMode == CanvasToolMode.strokeEraser) {
-      widget.page.strokes.removeWhere((s) =>
-          s.bounds.overlaps(hitBox) &&
-          s.points.any((p) => (p.offset - worldPos).distance <= radius));
-    } else {
-      final updated = <Stroke>[];
-      for (final stroke in widget.page.strokes) {
-        if (!stroke.bounds.overlaps(hitBox)) {
-          updated.add(stroke);
-          continue;
+      // Whole-stroke erase: any stroke with a point within the radius is
+      // removed entirely, found via the spatial index.
+      final hitIds = _spatialIndex.hitTestCircle(worldPos, radius);
+      if (hitIds.isNotEmpty) {
+        widget.page.strokes.removeWhere((s) => hitIds.contains(s.id));
+        for (final id in hitIds) {
+          _spatialIndex.remove(id);
         }
-        final segments = <List<StrokePoint>>[];
-        var currentSeg = <StrokePoint>[];
-        for (final pt in stroke.points) {
-          if ((pt.offset - worldPos).distance <= radius) {
-            if (currentSeg.isNotEmpty) {
-              segments.add(currentSeg);
-              currentSeg = [];
-            }
-          } else {
-            currentSeg.add(pt);
-          }
+        for (final id in hitIds) {
+          final s = previous.firstWhere((p) => p.id == id);
+          _markDirty(s.bounds);
         }
-        if (currentSeg.isNotEmpty) segments.add(currentSeg);
-        for (int i = 0; i < segments.length; i++) {
-          if (segments[i].length > 1) {
-            updated.add(Stroke(
-              id: (i == 0 && segments.length == 1)
-                  ? stroke.id
-                  : '\_\',
-              points: segments[i],
-              colorHex: stroke.colorHex,
-              lineWidth: stroke.lineWidth,
-              toolType: stroke.toolType,
-              timestamp: stroke.timestamp,
-            ));
+      }
+      return;
+    }
+
+    // Precision eraser: cut segments at the cursor, only for strokes whose
+    // expanded AABB overlaps the eraser footprint (candidates from the index).
+    final candidateIds = _spatialIndex.queryRect(hitBox);
+    if (candidateIds.isEmpty) return;
+
+    final updated = <Stroke>[];
+    for (final stroke in previous) {
+      if (!candidateIds.contains(stroke.id)) {
+        updated.add(stroke);
+        continue;
+      }
+      final segments = <List<StrokePoint>>[];
+      var currentSeg = <StrokePoint>[];
+      for (final pt in stroke.points) {
+        if ((pt.offset - worldPos).distance <= radius) {
+          if (currentSeg.isNotEmpty) {
+            segments.add(currentSeg);
+            currentSeg = [];
           }
+        } else {
+          currentSeg.add(pt);
+        }
+      }
+      if (currentSeg.isNotEmpty) segments.add(currentSeg);
+      for (int i = 0; i < segments.length; i++) {
+        if (segments[i].length > 1) {
+          updated.add(Stroke(
+            id: (i == 0 && segments.length == 1)
+                ? stroke.id
+                : '_',
+            points: segments[i],
+            colorHex: stroke.colorHex,
+            lineWidth: stroke.lineWidth,
+            toolType: stroke.toolType,
+            timestamp: stroke.timestamp,
+          ));
+        }
+      }
+    }
+
+    if (updated.length != previous.length ||
+        !_sameStrokeIds(previous, updated)) {
+      final removedIds = previous
+          .where((p) => !updated.any((u) => u.id == p.id))
+          .map((p) => p.id)
+          .toSet();
+      for (final id in removedIds) {
+        _spatialIndex.remove(id);
+      }
+      for (final s in previous) {
+        if (removedIds.contains(s.id)) {
+          _markDirty(s.bounds);
         }
       }
       widget.page.strokes = updated;
-    }
-
-    if (widget.page.strokes.length != previous.length ||
-        !_sameStrokeIds(previous, widget.page.strokes)) {
-      _undoStack.add(previous);
       _redoStack.clear();
-      _rebuildCommittedMeshes();
+      _undoStack.add(previous);
       widget.onHistoryChanged();
       setState(() {});
     }
@@ -336,9 +418,57 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     return true;
   }
 
+  /// Renders one cache tile: all committed strokes overlapping the tile's world
+  /// rect, tessellated and drawn into an offscreen [ui.Image].
+  Future<ui.Image> _rasterizeTile(TileKey key) async {
+    final scale = key.zoomBucket <= 0 ? 1.0 : key.zoomBucket.toDouble();
+    final tileLogical = kTileSize.toDouble();
+    final worldRect = Rect.fromLTWH(
+      key.tileX * tileLogical,
+      key.tileY * tileLogical,
+      tileLogical,
+      tileLogical,
+    );
+    final imageSize = (tileLogical * scale).round();
+
+    final ids = _spatialIndex.queryRect(worldRect);
+    final strokes = <Stroke>[];
+    for (final id in ids) {
+      final s = _spatialIndex.stroke(id);
+      if (s != null) strokes.add(s);
+    }
+
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    final tileRect = Rect.fromLTWH(0, 0, tileLogical, tileLogical);
+    canvas.save();
+    canvas.clipRect(tileRect);
+    canvas.scale(scale);
+    canvas.translate(-worldRect.left, -worldRect.top);
+
+    final solidPaint = Paint()..isAntiAlias = true;
+    for (final stroke in strokes) {
+      final isHighlighter = stroke.toolType.toLowerCase() == 'highlighter';
+      final paint = solidPaint
+        ..color = _parseStrokeColor(stroke.colorHex)
+          .withValues(alpha: isHighlighter ? 0.35 : 1.0);
+      final vertices = StrokeTessellator.tessellateSingle(stroke);
+      if (vertices != null) {
+        canvas.drawVertices(vertices, BlendMode.srcOver, paint);
+      }
+    }
+    canvas.restore();
+
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(imageSize, imageSize);
+    return image;
+  }
+
   @override
   Widget build(BuildContext context) {
+    _screenSize = MediaQuery.sizeOf(context);
     final dpr = MediaQuery.devicePixelRatioOf(context);
+    _ensureTiles(_visibleWorld());
 
     return Listener(
       behavior: HitTestBehavior.opaque,
@@ -351,11 +481,15 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
           final scaleFactor = signal.scrollDelta.dy > 0 ? 0.92 : 1.08;
           final newZoom = (_zoom * scaleFactor).clamp(0.25, 5.0);
           final focal = signal.localPosition;
+          final bucket = _bucketForZoom(newZoom);
           setState(() {
             _cameraOffset = focal - ((focal - _cameraOffset) / _zoom) * newZoom;
             _zoom = newZoom;
+            _zoomBucket = bucket;
           });
           widget.onZoomChanged?.call(newZoom);
+          _pendingTiles.clear();
+          _ensureTiles(_visibleWorld());
         }
       },
       child: GestureDetector(
@@ -375,21 +509,26 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
           }
           final newZoom = (_zoomStart * details.scale).clamp(0.25, 5.0);
           final focalDelta = details.localFocalPoint - _focalStart;
+          final bucket = _bucketForZoom(newZoom);
           setState(() {
             _zoom = newZoom;
             _cameraOffset = _offsetStart + focalDelta;
+            _zoomBucket = bucket;
           });
           widget.onZoomChanged?.call(newZoom);
+          _pendingTiles.clear();
+          _ensureTiles(_visibleWorld());
         },
         child: CustomPaint(
-          painter: _VectorNotePainter(
+          painter: CanvasRenderer(
             paperConfig: widget.page.paperConfig,
             cameraOffset: _cameraOffset,
             zoom: _zoom,
             devicePixelRatio: dpr,
-            grainShader: _grainProgram != null ? _grainShader : null,
-            crispVertices: _crispCommittedVertices,
-            tiltedVertices: _tiltedCommittedVertices,
+            tileCache: _tileCache,
+            pageId: widget.page.id,
+            zoomBucket: _zoomBucket,
+            grainShader: _grainShader,
             activeVertices: _activeVertices,
             activeIsTilted: _currentStroke?.hasTiltShading ?? false,
             eraserCursorWorld: _eraserCursorWorld,
@@ -402,145 +541,13 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
   }
 }
 
-class _VectorNotePainter extends CustomPainter {
-  final PaperConfig paperConfig;
-  final Offset cameraOffset;
-  final double zoom;
-  final double devicePixelRatio;
-  final ui.FragmentShader? grainShader;
-  final ui.Vertices? crispVertices;
-  final ui.Vertices? tiltedVertices;
-  final ui.Vertices? activeVertices;
-  final bool activeIsTilted;
-  final Offset? eraserCursorWorld;
-  final double eraserRadius;
-
-  _VectorNotePainter({
-    required this.paperConfig,
-    required this.cameraOffset,
-    required this.zoom,
-    required this.devicePixelRatio,
-    required this.grainShader,
-    required this.crispVertices,
-    required this.tiltedVertices,
-    required this.activeVertices,
-    required this.activeIsTilted,
-    required this.eraserCursorWorld,
-    required this.eraserRadius,
-  });
-
-  Color _parseBg(String hex) {
-    final clean = hex.replaceAll('#', '').trim();
-    final rgb = int.tryParse(clean, radix: 16) ?? 0xFFFDFB;
-    return Color(0xFF000000 | rgb);
-  }
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final bgPaint = Paint()..color = _parseBg(paperConfig.backgroundColorHex);
-    canvas.drawRect(Offset.zero & size, bgPaint);
-
-    canvas.save();
-    canvas.translate(cameraOffset.dx, cameraOffset.dy);
-    canvas.scale(zoom);
-
-    final visibleWorld = Rect.fromLTWH(
-      -cameraOffset.dx / zoom,
-      -cameraOffset.dy / zoom,
-      size.width / zoom,
-      size.height / zoom,
-    );
-
-    _drawPaperPattern(canvas, visibleWorld);
-
-    final solidPaint = Paint()..isAntiAlias = true;
-    Paint? grainPaint;
-    if (grainShader != null) {
-      grainShader!
-        ..setFloat(0, cameraOffset.dx)
-        ..setFloat(1, cameraOffset.dy)
-        ..setFloat(2, zoom)
-        ..setFloat(3, devicePixelRatio)
-        ..setFloat(4, 0.85);
-      grainPaint = Paint()
-        ..isAntiAlias = true
-        ..shader = grainShader;
-    }
-
-    if (crispVertices != null) {
-      canvas.drawVertices(crispVertices!, BlendMode.srcOver, solidPaint);
-    }
-
-    if (tiltedVertices != null) {
-      if (grainPaint != null) {
-        canvas.drawVertices(tiltedVertices!, BlendMode.modulate, grainPaint);
-      } else {
-        canvas.drawVertices(tiltedVertices!, BlendMode.srcOver, solidPaint);
-      }
-    }
-
-    if (activeVertices != null) {
-      if (activeIsTilted && grainPaint != null) {
-        canvas.drawVertices(activeVertices!, BlendMode.modulate, grainPaint);
-      } else {
-        canvas.drawVertices(activeVertices!, BlendMode.srcOver, solidPaint);
-      }
-    }
-
-    if (eraserCursorWorld != null) {
-      final fill = Paint()..color = Colors.grey.withValues(alpha: 0.22);
-      final ring = Paint()
-        ..color = const Color(0xFF3B82F6)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.5 / zoom;
-      canvas.drawCircle(eraserCursorWorld!, eraserRadius, fill);
-      canvas.drawCircle(eraserCursorWorld!, eraserRadius, ring);
-    }
-
-    canvas.restore();
-  }
-
-  void _drawPaperPattern(Canvas canvas, Rect visibleWorld) {
-    if (paperConfig.style == PaperStyle.blank) return;
-
-    final linePaint = Paint()
-      ..color = const Color(0xFFE2E8F0)
-      ..strokeWidth = 0.85 / zoom;
-
-    final spacing = paperConfig.spacing;
-    final startX = (visibleWorld.left / spacing).floor() * spacing;
-    final startY = (visibleWorld.top / spacing).floor() * spacing;
-
-    if (paperConfig.style == PaperStyle.dotted) {
-      final dotPaint = Paint()..color = const Color(0xFFCBD5E1);
-      final r = 1.25 / zoom;
-      for (double x = startX; x <= visibleWorld.right; x += spacing) {
-        for (double y = startY; y <= visibleWorld.bottom; y += spacing) {
-          canvas.drawCircle(Offset(x, y), r, dotPaint);
-        }
-      }
-      return;
-    }
-
-    for (double y = startY; y <= visibleWorld.bottom; y += spacing) {
-      canvas.drawLine(
-        Offset(visibleWorld.left, y),
-        Offset(visibleWorld.right, y),
-        linePaint,
-      );
-    }
-
-    if (paperConfig.style == PaperStyle.grid) {
-      for (double x = startX; x <= visibleWorld.right; x += spacing) {
-        canvas.drawLine(
-          Offset(x, visibleWorld.top),
-          Offset(x, visibleWorld.bottom),
-          linePaint,
-        );
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _VectorNotePainter oldDelegate) => true;
+Color _parseStrokeColor(String hex) {
+  final clean = hex.replaceAll('#', '').trim();
+  final rgb = int.tryParse(clean, radix: 16) ?? 0x000000;
+  return Color.fromRGBO(
+    (rgb >> 16) & 0xFF,
+    (rgb >> 8) & 0xFF,
+    rgb & 0xFF,
+    1.0,
+  );
 }
