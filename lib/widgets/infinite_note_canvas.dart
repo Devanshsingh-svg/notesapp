@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
@@ -9,6 +10,7 @@ import '../canvas/stroke_tile_cache.dart';
 import '../engine/input_controller.dart';
 import '../engine/stroke_tessellator.dart';
 import '../models/notebook_models.dart';
+import '../services/handwriting_ocr_service.dart';
 
 enum CanvasToolMode {
   pen,
@@ -25,6 +27,8 @@ class InfiniteNoteCanvas extends StatefulWidget {
   final double lineWidth;
   final DrawingInputMode inputMode;
   final double simulatedTiltDegrees;
+  final bool autoConvertToFont;
+  final String activeFontFamily;
   final VoidCallback onHistoryChanged;
   final ValueChanged<double>? onZoomChanged;
 
@@ -36,12 +40,35 @@ class InfiniteNoteCanvas extends StatefulWidget {
     required this.lineWidth,
     required this.inputMode,
     required this.simulatedTiltDegrees,
+    this.autoConvertToFont = false,
+    this.activeFontFamily = 'Caveat',
     required this.onHistoryChanged,
     this.onZoomChanged,
   });
 
   @override
   State<InfiniteNoteCanvas> createState() => InfiniteNoteCanvasState();
+}
+
+class _CanvasHistoryEntry {
+  final List<Stroke> strokes;
+  final List<TextNoteBlock> textBlocks;
+
+  _CanvasHistoryEntry({
+    required List<Stroke> strokes,
+    required List<TextNoteBlock> textBlocks,
+  })  : strokes = List<Stroke>.from(strokes),
+        textBlocks = textBlocks
+            .map((b) => TextNoteBlock(
+                  id: b.id,
+                  text: b.text,
+                  x: b.x,
+                  y: b.y,
+                  fontFamily: b.fontFamily,
+                  fontSize: b.fontSize,
+                  colorHex: b.colorHex,
+                ))
+            .toList();
 }
 
 class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
@@ -70,12 +97,16 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
   int _zoomBucket = 4;
   int _textRevision = 0;
 
+  final List<String> _pendingAutoConvertIds = [];
+  Timer? _autoConvertTimer;
+  bool _isAutoConverting = false;
+
   bool get canUndo => _undoStack.isNotEmpty;
   bool get canRedo => _redoStack.isNotEmpty;
   double get zoom => _zoom;
 
-  final List<List<Stroke>> _undoStack = [];
-  final List<List<Stroke>> _redoStack = [];
+  final List<_CanvasHistoryEntry> _undoStack = [];
+  final List<_CanvasHistoryEntry> _redoStack = [];
 
   @override
   void initState() {
@@ -86,9 +117,20 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
   }
 
   @override
+  void dispose() {
+    _autoConvertTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
   void didUpdateWidget(covariant InfiniteNoteCanvas oldWidget) {
     super.didUpdateWidget(oldWidget);
     _touchFilter.inputMode = widget.inputMode;
+    if (oldWidget.page.id != widget.page.id ||
+        (oldWidget.autoConvertToFont && !widget.autoConvertToFont)) {
+      _autoConvertTimer?.cancel();
+      _pendingAutoConvertIds.clear();
+    }
     final bucket = _bucketForZoom(_zoom);
     if (oldWidget.page.id != widget.page.id || bucket != _zoomBucket) {
       _zoomBucket = bucket;
@@ -186,10 +228,26 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     }
   }
 
+  void _pushUndoSnapshot() {
+    _undoStack.add(_CanvasHistoryEntry(
+      strokes: widget.page.strokes,
+      textBlocks: widget.page.textBlocks,
+    ));
+    _redoStack.clear();
+  }
+
   void undo() {
     if (_undoStack.isEmpty) return;
-    _redoStack.add(List<Stroke>.from(widget.page.strokes));
-    widget.page.strokes = _undoStack.removeLast();
+    _autoConvertTimer?.cancel();
+    _pendingAutoConvertIds.clear();
+    _redoStack.add(_CanvasHistoryEntry(
+      strokes: widget.page.strokes,
+      textBlocks: widget.page.textBlocks,
+    ));
+    final prev = _undoStack.removeLast();
+    widget.page.strokes = prev.strokes;
+    widget.page.textBlocks = prev.textBlocks;
+    _textRevision++;
     _rebuildIndex();
     widget.onHistoryChanged();
     setState(() {});
@@ -197,8 +255,16 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
 
   void redo() {
     if (_redoStack.isEmpty) return;
-    _undoStack.add(List<Stroke>.from(widget.page.strokes));
-    widget.page.strokes = _redoStack.removeLast();
+    _autoConvertTimer?.cancel();
+    _pendingAutoConvertIds.clear();
+    _undoStack.add(_CanvasHistoryEntry(
+      strokes: widget.page.strokes,
+      textBlocks: widget.page.textBlocks,
+    ));
+    final next = _redoStack.removeLast();
+    widget.page.strokes = next.strokes;
+    widget.page.textBlocks = next.textBlocks;
+    _textRevision++;
     _rebuildIndex();
     widget.onHistoryChanged();
     setState(() {});
@@ -208,9 +274,10 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     List<TextNoteBlock> blocks, {
     bool replaceStrokes = true,
   }) {
+    _autoConvertTimer?.cancel();
+    _pendingAutoConvertIds.clear();
+    _pushUndoSnapshot();
     if (replaceStrokes && widget.page.strokes.isNotEmpty) {
-      _undoStack.add(List<Stroke>.from(widget.page.strokes));
-      _redoStack.clear();
       widget.page.strokes = [];
       _rebuildIndex();
     }
@@ -222,8 +289,9 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
 
   void clearPage() {
     if (widget.page.strokes.isEmpty && widget.page.textBlocks.isEmpty) return;
-    _undoStack.add(List<Stroke>.from(widget.page.strokes));
-    _redoStack.clear();
+    _autoConvertTimer?.cancel();
+    _pendingAutoConvertIds.clear();
+    _pushUndoSnapshot();
     widget.page.strokes = [];
     widget.page.textBlocks = [];
     _textRevision++;
@@ -237,6 +305,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     _touchFilter.registerPointerDown(event);
     if (!_touchFilter.shouldAcceptDrawingEvent(event)) return;
 
+    _autoConvertTimer?.cancel();
     final worldPos = _screenToWorld(event.localPosition);
 
     if (widget.toolMode == CanvasToolMode.strokeEraser ||
@@ -322,8 +391,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
 
     if (_currentStroke != null) {
       final stroke = _currentStroke!;
-      _undoStack.add(List<Stroke>.from(widget.page.strokes));
-      _redoStack.clear();
+      _pushUndoSnapshot();
       widget.page.strokes.add(stroke);
       _spatialIndex.insert(stroke);
       _markDirty(stroke.bounds);
@@ -331,6 +399,90 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
       _activeVertices = null;
       widget.onHistoryChanged();
       setState(() {});
+
+      if (widget.autoConvertToFont &&
+          (widget.toolMode == CanvasToolMode.pen ||
+              widget.toolMode == CanvasToolMode.pencil)) {
+        _pendingAutoConvertIds.add(stroke.id);
+        _autoConvertTimer?.cancel();
+        _autoConvertTimer =
+            Timer(const Duration(milliseconds: 950), _runAutoConvert);
+      }
+    }
+  }
+
+  Future<void> _runAutoConvert() async {
+    if (_isAutoConverting || _currentStroke != null) return;
+    if (_pendingAutoConvertIds.isEmpty) return;
+
+    final pendingIds = Set<String>.from(_pendingAutoConvertIds);
+    final pendingStrokes =
+        widget.page.strokes.where((s) => pendingIds.contains(s.id)).toList();
+    if (pendingStrokes.isEmpty) {
+      _pendingAutoConvertIds.clear();
+      return;
+    }
+
+    _pendingAutoConvertIds.clear();
+    _isAutoConverting = true;
+    try {
+      final result = await HandwritingOcrService.instance.recognizeStrokeSubset(
+        pendingStrokes,
+        tempKey: widget.page.id,
+      );
+      if (!mounted || result.fullText.isEmpty) return;
+
+      final stillPresent =
+          widget.page.strokes.any((s) => pendingIds.contains(s.id));
+      if (!stillPresent) return;
+
+      _pushUndoSnapshot();
+      for (final s in pendingStrokes) {
+        _spatialIndex.remove(s.id);
+      }
+      widget.page.strokes.removeWhere((s) => pendingIds.contains(s.id));
+      _markDirty(result.strokesBounds);
+
+      final colorHex = pendingStrokes.last.colorHex;
+      if (result.blocks.isNotEmpty) {
+        for (int i = 0; i < result.blocks.length; i++) {
+          final b = result.blocks[i];
+          final lines = b.text.split('\n').length;
+          final estimatedSize =
+              ((b.worldRect.height / math.max(lines, 1)) * 0.72)
+                  .clamp(18.0, 40.0);
+          widget.page.textBlocks.add(TextNoteBlock(
+            id: 'auto_${DateTime.now().microsecondsSinceEpoch}_$i',
+            text: b.text,
+            x: b.worldRect.left,
+            y: b.worldRect.top,
+            fontFamily: widget.activeFontFamily,
+            fontSize: estimatedSize,
+            colorHex: colorHex,
+          ));
+        }
+      } else {
+        widget.page.textBlocks.add(TextNoteBlock(
+          id: 'auto_${DateTime.now().microsecondsSinceEpoch}',
+          text: result.fullText,
+          x: result.strokesBounds.left,
+          y: result.strokesBounds.top,
+          fontFamily: widget.activeFontFamily,
+          fontSize: 24.0,
+          colorHex: colorHex,
+        ));
+      }
+
+      _textRevision++;
+      widget.onHistoryChanged();
+      setState(() {});
+    } finally {
+      _isAutoConverting = false;
+      if (_pendingAutoConvertIds.isNotEmpty && _currentStroke == null) {
+        _autoConvertTimer?.cancel();
+        _autoConvertTimer =
+            Timer(const Duration(milliseconds: 950), _runAutoConvert);
+      }
     }
   }
 
@@ -349,21 +501,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     final previous = List<Stroke>.from(widget.page.strokes);
 
     if (widget.toolMode == CanvasToolMode.strokeEraser) {
-      // Whole-stroke erase: any stroke with a point within the radius is
-      // removed entirely, found via the spatial index.
       final hitIds = _spatialIndex.hitTestCircle(worldPos, radius);
-      if (hitIds.isNotEmpty) {
-        widget.page.strokes.removeWhere((s) => hitIds.contains(s.id));
-        for (final id in hitIds) {
-          _spatialIndex.remove(id);
-        }
-        for (final id in hitIds) {
-          final s = previous.firstWhere((p) => p.id == id);
-          _markDirty(s.bounds);
-        }
-      }
-      final beforeTextCount = widget.page.textBlocks.length;
-      widget.page.textBlocks.removeWhere((b) {
+      final hitText = widget.page.textBlocks.any((b) {
         final lines = b.text.split('\n');
         final maxCols = lines.fold<int>(1, (m, l) => math.max(m, l.length));
         final approxRect = Rect.fromLTWH(
@@ -374,8 +513,34 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
         ).inflate(radius);
         return approxRect.contains(worldPos);
       });
-      if (widget.page.textBlocks.length != beforeTextCount) {
+      if (hitIds.isNotEmpty || hitText) {
+        _pushUndoSnapshot();
+      }
+      if (hitIds.isNotEmpty) {
+        widget.page.strokes.removeWhere((s) => hitIds.contains(s.id));
+        for (final id in hitIds) {
+          _spatialIndex.remove(id);
+        }
+        for (final id in hitIds) {
+          final s = previous.firstWhere((p) => p.id == id);
+          _markDirty(s.bounds);
+        }
+      }
+      if (hitText) {
+        widget.page.textBlocks.removeWhere((b) {
+          final lines = b.text.split('\n');
+          final maxCols = lines.fold<int>(1, (m, l) => math.max(m, l.length));
+          final approxRect = Rect.fromLTWH(
+            b.x,
+            b.y,
+            maxCols * b.fontSize * 0.65,
+            lines.length * b.fontSize * 1.35,
+          ).inflate(radius);
+          return approxRect.contains(worldPos);
+        });
         _textRevision++;
+      }
+      if (hitIds.isNotEmpty || hitText) {
         widget.onHistoryChanged();
         setState(() {});
       }
@@ -436,9 +601,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
           _markDirty(s.bounds);
         }
       }
+      _pushUndoSnapshot();
       widget.page.strokes = updated;
-      _redoStack.clear();
-      _undoStack.add(previous);
       widget.onHistoryChanged();
       setState(() {});
     }

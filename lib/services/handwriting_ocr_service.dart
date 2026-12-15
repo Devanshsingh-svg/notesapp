@@ -46,14 +46,20 @@ class HandwritingOcrService {
     int width = 240,
     int height = 320,
   }) async {
-    final rendered = await _renderPagePng(page, width: width, height: height);
+    final rendered = await _renderStrokesPng(
+      page.strokes,
+      width: width,
+      height: height,
+    );
     return rendered?.bytes;
   }
 
-  Future<_RenderedPage?> _renderPagePng(
-    NotePage page, {
+  Future<_RenderedPage?> _renderStrokesPng(
+    List<Stroke> strokes, {
     required int width,
     required int height,
+    double minContentWidth = 300.0,
+    double minContentHeight = 400.0,
   }) async {
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
@@ -66,16 +72,16 @@ class HandwritingOcrService {
 
     Rect totalBounds = Rect.zero;
     double scale = 1.0;
-    const padding = 24.0;
+    const padding = 28.0;
 
-    if (page.strokes.isNotEmpty) {
-      totalBounds = page.strokes.first.bounds;
-      for (final s in page.strokes.skip(1)) {
+    if (strokes.isNotEmpty) {
+      totalBounds = strokes.first.bounds;
+      for (final s in strokes.skip(1)) {
         totalBounds = totalBounds.expandToInclude(s.bounds);
       }
 
-      final contentW = math.max(totalBounds.width + padding * 2, 300.0);
-      final contentH = math.max(totalBounds.height + padding * 2, 400.0);
+      final contentW = math.max(totalBounds.width + padding * 2, minContentWidth);
+      final contentH = math.max(totalBounds.height + padding * 2, minContentHeight);
       scale = math.min(size.width / contentW, size.height / contentH);
 
       canvas.save();
@@ -85,7 +91,7 @@ class HandwritingOcrService {
         -totalBounds.top + padding,
       );
 
-      final vertices = StrokeTessellator.tessellateBatch(page.strokes);
+      final vertices = StrokeTessellator.tessellateBatch(strokes);
       if (vertices != null) {
         canvas.drawVertices(
           vertices,
@@ -110,34 +116,12 @@ class HandwritingOcrService {
     );
   }
 
-  Future<OcrPageResult> recognizePageWithBlocks(
-    Notebook notebook,
-    NotePage page,
+  Future<OcrPageResult> _recognizeRendered(
+    _RenderedPage rendered,
+    String tempFileName,
   ) async {
-    final existingBlocksText =
-        page.textBlocks.map((b) => b.text.trim()).where((t) => t.isNotEmpty).join('\n');
-
-    if (page.strokes.isEmpty) {
-      page.searchableText = existingBlocksText;
-      await NotebookSearchService.instance.indexPage(notebook, page);
-      return const OcrPageResult(
-        fullText: '',
-        blocks: [],
-        strokesBounds: Rect.zero,
-      );
-    }
-
-    final rendered = await _renderPagePng(page, width: 1080, height: 1440);
-    if (rendered == null) {
-      return OcrPageResult(
-        fullText: page.searchableText,
-        blocks: const [],
-        strokesBounds: Rect.zero,
-      );
-    }
-
     final tempDir = await getTemporaryDirectory();
-    final tempFile = File(p.join(tempDir.path, 'ocr_${page.id}.png'));
+    final tempFile = File(p.join(tempDir.path, tempFileName));
     await tempFile.writeAsBytes(rendered.bytes, flush: true);
 
     try {
@@ -159,11 +143,6 @@ class HandwritingOcrService {
         blocks.add(RecognizedHandwritingBlock(text: text, worldRect: worldRect));
       }
 
-      page.searchableText = [extracted, existingBlocksText]
-          .where((s) => s.isNotEmpty)
-          .join('\n');
-      await NotebookSearchService.instance.indexPage(notebook, page);
-
       return OcrPageResult(
         fullText: extracted,
         blocks: blocks,
@@ -174,6 +153,73 @@ class HandwritingOcrService {
         await tempFile.delete();
       }
     }
+  }
+
+  /// Fast cropped OCR for live "convert as you write" stroke clusters.
+  Future<OcrPageResult> recognizeStrokeSubset(
+    List<Stroke> strokes, {
+    String tempKey = 'live',
+  }) async {
+    if (strokes.isEmpty) {
+      return const OcrPageResult(
+        fullText: '',
+        blocks: [],
+        strokesBounds: Rect.zero,
+      );
+    }
+    final rendered = await _renderStrokesPng(
+      strokes,
+      width: 960,
+      height: 540,
+      minContentWidth: 160.0,
+      minContentHeight: 90.0,
+    );
+    if (rendered == null) {
+      return const OcrPageResult(
+        fullText: '',
+        blocks: [],
+        strokesBounds: Rect.zero,
+      );
+    }
+    return _recognizeRendered(rendered, 'ocr_subset_$tempKey.png');
+  }
+
+  Future<OcrPageResult> recognizePageWithBlocks(
+    Notebook notebook,
+    NotePage page,
+  ) async {
+    final existingBlocksText =
+        page.textBlocks.map((b) => b.text.trim()).where((t) => t.isNotEmpty).join('\n');
+
+    if (page.strokes.isEmpty) {
+      page.searchableText = existingBlocksText;
+      await NotebookSearchService.instance.indexPage(notebook, page);
+      return const OcrPageResult(
+        fullText: '',
+        blocks: [],
+        strokesBounds: Rect.zero,
+      );
+    }
+
+    final rendered = await _renderStrokesPng(
+      page.strokes,
+      width: 1080,
+      height: 1440,
+    );
+    if (rendered == null) {
+      return OcrPageResult(
+        fullText: page.searchableText,
+        blocks: const [],
+        strokesBounds: Rect.zero,
+      );
+    }
+
+    final result = await _recognizeRendered(rendered, 'ocr_${page.id}.png');
+    page.searchableText = [result.fullText, existingBlocksText]
+        .where((s) => s.isNotEmpty)
+        .join('\n');
+    await NotebookSearchService.instance.indexPage(notebook, page);
+    return result;
   }
 
   Future<String> recognizeAndIndexPage(Notebook notebook, NotePage page) async {

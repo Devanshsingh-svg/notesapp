@@ -68,6 +68,17 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
   double _simulatedTiltDegrees = 90.0;
   bool _isRunningOcr = false;
 
+  static const List<(String, String)> _fontOptions = [
+    ('Caveat', 'Caveat'),
+    ('PatrickHand', 'Patrick Hand'),
+    ('Inter', 'Inter Sans'),
+    ('PlayfairDisplay', 'Playfair Serif'),
+    ('JetBrainsMono', 'JetBrains Mono'),
+    ('DancingScript', 'Dancing Script'),
+  ];
+  bool _autoConvertToFont = false;
+  String _activeFontFamily = 'Caveat';
+
   // Draggable / dockable floating CollaNote tool capsule offset
   Offset _dockOffset = Offset.zero;
   bool _showToolInspector = false;
@@ -266,16 +277,8 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
   }
 
   Future<void> _showOcrToFontDialog(OcrPageResult result) async {
-    const fontOptions = [
-      ('sans-serif', 'Clean Sans'),
-      ('serif', 'Classic Serif'),
-      ('monospace', 'Typewriter Mono'),
-      ('cursive', 'Script'),
-      ('sans-serif-condensed', 'Condensed'),
-    ];
-
     final textCtrl = TextEditingController(text: result.fullText);
-    String selectedFont = fontOptions.first.$1;
+    String selectedFont = _activeFontFamily;
     double fontSize = 22.0;
     bool replaceStrokes = true;
 
@@ -314,7 +317,7 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                     spacing: 8,
                     runSpacing: 8,
                     children: [
-                      for (final opt in fontOptions)
+                      for (final opt in _fontOptions)
                         ChoiceChip(
                           label: Text(
                             opt.$2,
@@ -673,6 +676,8 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                 lineWidth: _activeLineWidth,
                 inputMode: _inputMode,
                 simulatedTiltDegrees: _simulatedTiltDegrees,
+                autoConvertToFont: _autoConvertToFont,
+                activeFontFamily: _activeFontFamily,
                 onHistoryChanged: () {
                   setState(() {});
                   _saveNotebook();
@@ -989,10 +994,48 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                                     ),
                                   ),
 
+                                // Live Handwriting -> Font Auto-Convert Toggle
+                                Tooltip(
+                                  message: _autoConvertToFont
+                                      ? 'Live Font Mode ON ($_activeFontFamily)'
+                                      : 'Live Font Mode (Auto-convert handwriting)',
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(16),
+                                    onTap: () {
+                                      setState(() {
+                                        _autoConvertToFont =
+                                            !_autoConvertToFont;
+                                        if (_autoConvertToFont) {
+                                          _showToolInspector = true;
+                                        }
+                                      });
+                                    },
+                                    child: AnimatedContainer(
+                                      duration:
+                                          const Duration(milliseconds: 140),
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8, vertical: 6),
+                                      decoration: BoxDecoration(
+                                        color: _autoConvertToFont
+                                            ? const Color(0xFF2563EB)
+                                            : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(16),
+                                      ),
+                                      child: Icon(
+                                        Icons.text_fields_rounded,
+                                        size: 19,
+                                        color: _autoConvertToFont
+                                            ? Colors.white
+                                            : const Color(0xFF334155),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+
                                 // Expandable Palette & Tilt Popover Toggle
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
-                                  tooltip: 'Palette & Tilt Shading',
+                                  tooltip: 'Palette, Fonts & Tilt Shading',
                                   onPressed: () => setState(() =>
                                       _showToolInspector = !_showToolInspector),
                                   icon: Icon(
@@ -1008,10 +1051,10 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                         ),
                       ),
 
-                      // Expandable CollaNote Tool Popover (Extra Colors + Tilt Shading Slider)
+                      // Expandable CollaNote Tool Popover (Extra Colors + Tilt + Fonts)
                       if (_showToolInspector)
                         Padding(
-                          padding: const EdgeInsets.only(top: 8),
+                          padding: const EdgeInsets.only(top: 8, left: 12, right: 12),
                           child: _glassPill(
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 14, vertical: 10),
@@ -1051,7 +1094,7 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                                         size: 16),
                                     const SizedBox(width: 6),
                                     Text(
-                                      'Tilt: $_simulatedTiltDegrees°',
+                                      'Tilt: ${_simulatedTiltDegrees.round()}°',
                                       style: const TextStyle(
                                         fontWeight: FontWeight.w600,
                                         fontSize: 12,
@@ -1069,6 +1112,54 @@ class _CollaNoteWorkspaceScreenState extends State<CollaNoteWorkspaceScreen> {
                                       ),
                                     ),
                                   ],
+                                ),
+                                const SizedBox(height: 6),
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.auto_fix_high_rounded,
+                                        size: 16, color: Color(0xFF2563EB)),
+                                    const SizedBox(width: 6),
+                                    const Text(
+                                      'Auto-Convert Font:',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Switch.adaptive(
+                                      value: _autoConvertToFont,
+                                      onChanged: (v) => setState(
+                                          () => _autoConvertToFont = v),
+                                    ),
+                                  ],
+                                ),
+                                SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      for (final opt in _fontOptions)
+                                        Padding(
+                                          padding: const EdgeInsets.only(right: 6),
+                                          child: ChoiceChip(
+                                            visualDensity: VisualDensity.compact,
+                                            label: Text(
+                                              opt.$2,
+                                              style: TextStyle(
+                                                fontFamily: opt.$1,
+                                                fontSize: 13,
+                                              ),
+                                            ),
+                                            selected: _activeFontFamily == opt.$1,
+                                            onSelected: (_) => setState(() {
+                                              _activeFontFamily = opt.$1;
+                                            }),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
                                 ),
                               ],
                             ),
