@@ -579,6 +579,18 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         if (_tileCache.resident(key) != null || _pendingTiles.contains(key)) {
           continue;
         }
+        final tileWorld = Rect.fromLTWH(
+          tx * kTileSize.toDouble(),
+          ty * kTileSize.toDouble(),
+          kTileSize.toDouble(),
+          kTileSize.toDouble(),
+        ).inflate(36.0);
+        if (_spatialIndex.queryRect(tileWorld).isEmpty) {
+          if (_tileCache.hasEntry(key)) {
+            _tileCache.disposeTile(key);
+          }
+          continue;
+        }
         _pendingTiles.add(key);
         scheduled++;
         _tileCache.getTile(key).then((_) {
@@ -1318,7 +1330,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       }
       _eraserCursorWorld = worldPos;
       _frameState.eraserRadius = widget.eraserSize / _zoom;
-      _frameState.notifyFrame();
+      _frameState.notifyLiveOnly();
       _applyEraser(worldPos);
       return;
     }
@@ -1337,7 +1349,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         ..clear()
         ..add(worldPos);
       _lassoPath = Path()..moveTo(worldPos.dx, worldPos.dy);
-      _frameState.notifyFrame();
+      _frameState.notifyLiveOnly();
       return;
     }
 
@@ -1378,7 +1390,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         ..clear()
         ..add(worldPos);
       _frameState.laserTrail = _laserTrail;
-      _frameState.notifyFrame();
+      _frameState.notifyLiveOnly();
       return;
     }
 
@@ -1467,7 +1479,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     _frameState.activeIsTilted = !isHighlighter && firstPoint.altitude < 1.22;
     _frameState.activeFilledPath = null;
     _frameState.activeFilledColor = null;
-    _frameState.notifyFrame();
+    _frameState.notifyLiveOnly();
 
     SchedulerBinding.instance.addPostFrameCallback((_) {
       latencySw.stop();
@@ -1505,7 +1517,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         _rulerAngleRad += (a2 - a1);
       }
       _lastRulerScreen = event.localPosition;
-      _frameState.notifyFrame();
+      _frameState.notifyLiveOnly();
       return;
     }
 
@@ -1516,7 +1528,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         widget.toolMode == CanvasToolMode.precisionEraser) {
       _eraserCursorWorld = worldPos;
       _frameState.eraserRadius = widget.eraserSize / _zoom;
-      _frameState.notifyFrame();
+      _frameState.notifyLiveOnly();
       _applyEraser(worldPos);
       return;
     }
@@ -1531,7 +1543,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       if (_lassoPath != null) {
         _lassoPoints.add(worldPos);
         _lassoPath!.lineTo(worldPos.dx, worldPos.dy);
-        _frameState.notifyFrame();
+        _frameState.notifyLiveOnly();
       }
       return;
     }
@@ -1603,7 +1615,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       _laserTrail.add(worldPos);
       if (_laserTrail.length > 26) _laserTrail.removeAt(0);
       _frameState.laserTrail = _laserTrail;
-      _frameState.notifyFrame();
+      _frameState.notifyLiveOnly();
       return;
     }
 
@@ -1616,7 +1628,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       _frameState.activeFilledColor = _currentStroke!.isFilled
           ? StrokeTessellator.parseStrokeColor(_currentStroke!)
           : null;
-      _frameState.notifyFrame();
+      _frameState.notifyLiveOnly();
       return;
     }
 
@@ -1677,7 +1689,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       opacity: _activeStrokeOpacity,
       appendPredictedPoint: true,
     );
-    _frameState.notifyFrame();
+    _frameState.notifyLiveOnly();
   }
 
   void _onPointerHeldStill() {
@@ -1712,7 +1724,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         opacity: _activeStrokeOpacity,
         appendPredictedPoint: false,
       );
-      _frameState.notifyFrame();
+      _frameState.notifyLiveOnly();
       return;
     }
 
@@ -1731,7 +1743,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         opacity: _activeStrokeOpacity,
         appendPredictedPoint: false,
       );
-      _frameState.notifyFrame();
+      _frameState.notifyLiveOnly();
     }
   }
 
@@ -1848,7 +1860,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
 
     if (_eraserCursorWorld != null) {
       _eraserCursorWorld = null;
-      _frameState.notifyFrame();
+      _frameState.notifyLiveOnly();
     }
 
     if (widget.toolMode == CanvasToolMode.lasso) {
@@ -1863,7 +1875,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       }
       _lassoPoints.clear();
       _lassoPath = null;
-      _frameState.notifyFrame();
+      _frameState.notifyLiveOnly();
       return;
     }
 
@@ -1944,7 +1956,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
           _laserPoint = null;
           _laserTrail.clear();
           _frameState.laserTrail = const [];
-          _frameState.notifyFrame();
+          _frameState.notifyLiveOnly();
         }
       });
       return;
@@ -2734,14 +2746,20 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       onExit: (_) {
         if (_hoverWorld != null) {
           _hoverWorld = null;
-          _frameState.notifyFrame();
+          _frameState.notifyLiveOnly();
         }
       },
       child: Listener(
         behavior: HitTestBehavior.opaque,
         onPointerHover: (hoverEvent) {
-          _hoverWorld = _screenToWorld(hoverEvent.localPosition);
-          _frameState.notifyFrame();
+          final next = _screenToWorld(hoverEvent.localPosition);
+          final prev = _hoverWorld;
+          if (prev != null &&
+              (next - prev).distanceSquared * (_zoom * _zoom) < 1.0) {
+            return;
+          }
+          _hoverWorld = next;
+          _frameState.notifyLiveOnly();
         },
         onPointerDown: _onPointerDown,
         onPointerMove: _onPointerMove,
@@ -2791,24 +2809,44 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
               _startPanInertia(details.velocity.pixelsPerSecond);
             }
           },
-          child: CustomPaint(
-            painter: CanvasRenderer(
-              paperConfig: widget.page.paperConfig,
-              frameState: _frameState,
-              devicePixelRatio: cappedDpr,
-              backgroundImage: _bgPageImage,
-              tileCache: _tileCache,
-              pageId: widget.page.id,
-              cacheRevision: _tileCache.rasterizeCount,
-              textBlocks: widget.page.textBlocks,
-              stickers: widget.page.stickers,
-              stickyNotes: widget.page.stickyNotes,
-              images: widget.page.images,
-              decodedImages: _decodedImages,
-              grainShader: _grainShader,
-              showRuler: widget.showRuler,
-            ),
-            size: Size.infinite,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              RepaintBoundary(
+                child: CustomPaint(
+                  painter: CanvasRenderer(
+                    paperConfig: widget.page.paperConfig,
+                    frameState: _frameState,
+                    devicePixelRatio: cappedDpr,
+                    backgroundImage: _bgPageImage,
+                    tileCache: _tileCache,
+                    pageId: widget.page.id,
+                    cacheRevision: _tileCache.rasterizeCount,
+                    textBlocks: widget.page.textBlocks,
+                    stickers: widget.page.stickers,
+                    stickyNotes: widget.page.stickyNotes,
+                    images: widget.page.images,
+                    decodedImages: _decodedImages,
+                    grainShader: _grainShader,
+                    showRuler: false,
+                    includeLiveOverlay: false,
+                    customRepaint: _frameState.committedRevision,
+                  ),
+                  size: Size.infinite,
+                ),
+              ),
+              RepaintBoundary(
+                child: CustomPaint(
+                  painter: CanvasLiveOverlayRenderer(
+                    frameState: _frameState,
+                    devicePixelRatio: cappedDpr,
+                    grainShader: _grainShader,
+                    showRuler: widget.showRuler,
+                  ),
+                  size: Size.infinite,
+                ),
+              ),
+            ],
           ),
         ),
       ),

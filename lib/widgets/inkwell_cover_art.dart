@@ -60,10 +60,7 @@ class _InkwellCoverCardState extends State<InkwellCoverCard> {
 
     return RepaintBoundary(
       child: MouseRegion(
-        onEnter: (_) {
-          setState(() => _hovered = true);
-          widget.onPrefetchIntent?.call();
-        },
+        onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
         child: Listener(
           behavior: HitTestBehavior.translucent,
@@ -78,9 +75,9 @@ class _InkwellCoverCardState extends State<InkwellCoverCard> {
                 duration: prefs.duration(InkwellDurations.micro),
                 curve: prefs.curve(InkwellCurves.standard),
                 builder: (_, liftT, cardColumn) {
+                  if (liftT == 0.0 || prefs.reducedMotion) return cardColumn!;
                   return Transform.translate(
-                    offset: Offset(
-                        0, prefs.reducedMotion ? 0.0 : -4.0 * liftT),
+                    offset: Offset(0, -4.0 * liftT),
                     child: cardColumn,
                   );
                 },

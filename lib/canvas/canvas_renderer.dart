@@ -37,7 +37,26 @@ class CanvasRenderFrameState extends ChangeNotifier {
 
   int overlayRevision = 0;
 
-  void notifyFrame() => notifyListeners();
+  /// Separate repaint channels so live strokes/hover never repaint paper/tiles/text.
+  final ValueNotifier<int> committedRevision = ValueNotifier(0);
+  final ValueNotifier<int> liveRevision = ValueNotifier(0);
+
+  void notifyLiveOnly() {
+    liveRevision.value++;
+  }
+
+  void notifyFrame() {
+    committedRevision.value++;
+    liveRevision.value++;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    committedRevision.dispose();
+    liveRevision.dispose();
+    super.dispose();
+  }
 }
 
 /// Multi-layer canvas renderer.
@@ -72,6 +91,9 @@ class CanvasRenderer extends CustomPainter {
 
   final ui.FragmentShader? grainShader;
   final bool showRuler;
+  final bool includeLiveOverlay;
+
+  static final Map<String, TextPainter> _textLayoutCache = {};
 
   CanvasRenderer({
     required this.paperConfig,
@@ -88,7 +110,9 @@ class CanvasRenderer extends CustomPainter {
     this.decodedImages = const {},
     this.grainShader,
     this.showRuler = false,
-  }) : super(repaint: frameState);
+    this.includeLiveOverlay = true,
+    Listenable? customRepaint,
+  }) : super(repaint: customRepaint ?? frameState);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -170,142 +194,56 @@ class CanvasRenderer extends CustomPainter {
     _drawTextBlocks(canvas);
     _drawStickers(canvas);
 
-    // ---- Layer 3: Incremental active stroke ----
-    if (activeFilledPath != null && activeFilledColor != null) {
-      canvas.drawPath(
-        activeFilledPath,
-        Paint()
-          ..color = activeFilledColor.withValues(alpha: 0.24)
-          ..style = PaintingStyle.fill,
-      );
-      canvas.drawPath(
-        activeFilledPath,
-        Paint()
-          ..color = activeFilledColor
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = hoverBrushRadius * 2.0,
-      );
-    }
-    if (vertices != null) {
-      final activePaint =
-          activeIsTilted && grainPaint != null ? grainPaint : solidPaint;
-      final blend = activeIsTilted && grainPaint != null
-          ? BlendMode.modulate
-          : BlendMode.srcOver;
-      canvas.drawVertices(vertices, blend, activePaint);
-    }
-
-    // ---- Layer 4: Overlays ----
-    if (lasso != null) {
-      canvas.drawPath(
-        lasso,
-        Paint()
-          ..color = const Color(0xFF3D5AFE).withValues(alpha: 0.14)
-          ..style = PaintingStyle.fill,
-      );
-      canvas.drawPath(
-        lasso,
-        Paint()
-          ..color = const Color(0xFF3D5AFE)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.8 / zoom,
-      );
-    }
-
-    if (selBounds != null) {
-      canvas.drawRect(
-        selBounds,
-        Paint()
-          ..color = const Color(0xFF3D5AFE).withValues(alpha: 0.08)
-          ..style = PaintingStyle.fill,
-      );
-      canvas.drawRect(
-        selBounds,
-        Paint()
-          ..color = const Color(0xFF3D5AFE)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.0 / zoom,
-      );
-      final handleR = 4.5 / zoom;
-      final handlePaint = Paint()..color = const Color(0xFF3D5AFE);
-      for (final corner in [
-        selBounds.topLeft,
-        selBounds.topRight,
-        selBounds.bottomLeft,
-        selBounds.bottomRight,
-      ]) {
-        canvas.drawCircle(corner, handleR, handlePaint);
-      }
-    }
-
-    if (eraser != null) {
-      final fill = Paint()..color = Colors.grey.withValues(alpha: 0.22);
-      final ring = Paint()
-        ..color = const Color(0xFF3D5AFE)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.5 / zoom;
-      canvas.drawCircle(eraser, eraserRadius / zoom, fill);
-      canvas.drawCircle(eraser, eraserRadius / zoom, ring);
-    }
-
-    if (laserTrail.length >= 2) {
-      for (int i = 1; i < laserTrail.length; i++) {
-        final t = i / laserTrail.length;
-        canvas.drawLine(
-          laserTrail[i - 1],
-          laserTrail[i],
+    // ---- Layer 3 & 4: Optional Live Stroke + Overlays (omitted when using CanvasLiveOverlayRenderer) ----
+    if (includeLiveOverlay) {
+      if (activeFilledPath != null && activeFilledColor != null) {
+        canvas.drawPath(
+          activeFilledPath,
           Paint()
-            ..color = const Color(0xFFEF4444).withValues(alpha: t * 0.85)
-            ..strokeWidth = (2.5 + t * 4.5) / zoom
-            ..strokeCap = StrokeCap.round,
+            ..color = activeFilledColor.withValues(alpha: 0.24)
+            ..style = PaintingStyle.fill,
+        );
+        canvas.drawPath(
+          activeFilledPath,
+          Paint()
+            ..color = activeFilledColor
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = hoverBrushRadius * 2.0,
         );
       }
-    }
+      if (vertices != null) {
+        final activePaint =
+            activeIsTilted && grainPaint != null ? grainPaint : solidPaint;
+        final blend = activeIsTilted && grainPaint != null
+            ? BlendMode.modulate
+            : BlendMode.srcOver;
+        canvas.drawVertices(vertices, blend, activePaint);
+      }
 
-    if (laser != null) {
-      canvas.drawCircle(
-        laser,
-        9.0 / zoom,
-        Paint()
-          ..color = const Color(0xFFEF4444).withValues(alpha: 0.35)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
-      );
-      canvas.drawCircle(
-        laser,
-        4.2 / zoom,
-        Paint()..color = const Color(0xFFDC2626),
-      );
-    }
-
-    if (hover != null) {
-      final r = math.max(hoverBrushRadius, 2.0);
-      canvas.drawCircle(
-        hover,
-        r,
-        Paint()
-          ..color = const Color(0xFF3D5AFE).withValues(alpha: 0.14)
-          ..style = PaintingStyle.fill,
-      );
-      canvas.drawCircle(
-        hover,
-        r,
-        Paint()
-          ..color = const Color(0xFF3D5AFE).withValues(alpha: 0.72)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.2 / zoom,
+      CanvasLiveOverlayRenderer.drawOverlays(
+        canvas: canvas,
+        zoom: zoom,
+        lasso: lasso,
+        selBounds: selBounds,
+        eraser: eraser,
+        eraserRadius: eraserRadius,
+        laser: laser,
+        laserTrail: laserTrail,
+        hover: hover,
+        hoverBrushRadius: hoverBrushRadius,
       );
     }
 
     canvas.restore();
 
     // ---- Layer 5: Interactive Ruler / Protractor (screen space) ----
-    if (showRuler) {
-      _drawRulerOverlay(
+    if (includeLiveOverlay && showRuler) {
+      drawRulerOverlay(
           canvas, size, frameState.rulerCenter, frameState.rulerAngleRad);
     }
   }
 
-  void _drawRulerOverlay(
+  static void drawRulerOverlay(
     Canvas canvas,
     Size size,
     ui.Offset rulerCenter,
@@ -427,41 +365,50 @@ class CanvasRenderer extends CustomPainter {
   void _drawTextBlocks(Canvas canvas) {
     for (final block in textBlocks) {
       if (block.text.isEmpty) continue;
-      final align = switch (block.textAlign) {
-        'center' => TextAlign.center,
-        'right' => TextAlign.right,
-        _ => TextAlign.left,
-      };
-      final formattedText = switch (block.listType) {
-        'bullet' => block.text
-            .split('\n')
-            .map((l) => l.trim().isEmpty || l.trimLeft().startsWith('•')
-                ? l
-                : '• $l')
-            .join('\n'),
-        'checkbox' => block.text
-            .split('\n')
-            .map((l) => l.trim().isEmpty ||
-                    l.trimLeft().startsWith('☐') ||
-                    l.trimLeft().startsWith('☑')
-                ? l
-                : '☐ $l')
-            .join('\n'),
-        _ => block.text,
-      };
-      final painter = TextPainter(
-        text: TextSpan(
-          text: formattedText,
-          style: TextStyle(
-            fontFamily: block.fontFamily,
-            fontSize: block.fontSize,
-            color: _parseBg(block.colorHex),
-            height: 1.32,
+      final cacheKey =
+          'tb|${block.id}|${block.text}|${block.fontFamily}|${block.fontSize}|${block.colorHex}|${block.textAlign}|${block.listType}';
+      var painter = _textLayoutCache[cacheKey];
+      if (painter == null) {
+        final align = switch (block.textAlign) {
+          'center' => TextAlign.center,
+          'right' => TextAlign.right,
+          _ => TextAlign.left,
+        };
+        final formattedText = switch (block.listType) {
+          'bullet' => block.text
+              .split('\n')
+              .map((l) => l.trim().isEmpty || l.trimLeft().startsWith('•')
+                  ? l
+                  : '• $l')
+              .join('\n'),
+          'checkbox' => block.text
+              .split('\n')
+              .map((l) => l.trim().isEmpty ||
+                      l.trimLeft().startsWith('☐') ||
+                      l.trimLeft().startsWith('☑')
+                  ? l
+                  : '☐ $l')
+              .join('\n'),
+          _ => block.text,
+        };
+        painter = TextPainter(
+          text: TextSpan(
+            text: formattedText,
+            style: TextStyle(
+              fontFamily: block.fontFamily,
+              fontSize: block.fontSize,
+              color: _parseBg(block.colorHex),
+              height: 1.32,
+            ),
           ),
-        ),
-        textAlign: align,
-        textDirection: TextDirection.ltr,
-      )..layout(maxWidth: 460);
+          textAlign: align,
+          textDirection: TextDirection.ltr,
+        )..layout(maxWidth: 460);
+        if (_textLayoutCache.length > 160) {
+          _textLayoutCache.clear();
+        }
+        _textLayoutCache[cacheKey] = painter;
+      }
       painter.paint(canvas, ui.Offset(block.x, block.y));
     }
   }
@@ -469,13 +416,21 @@ class CanvasRenderer extends CustomPainter {
   void _drawStickers(Canvas canvas) {
     for (final sticker in stickers) {
       if (sticker.content.isEmpty) continue;
-      final painter = TextPainter(
-        text: TextSpan(
-          text: sticker.content,
-          style: TextStyle(fontSize: sticker.size),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
+      final key = 'stk|${sticker.content}|${sticker.size}';
+      var painter = _textLayoutCache[key];
+      if (painter == null) {
+        painter = TextPainter(
+          text: TextSpan(
+            text: sticker.content,
+            style: TextStyle(fontSize: sticker.size),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        if (_textLayoutCache.length > 160) {
+          _textLayoutCache.clear();
+        }
+        _textLayoutCache[key] = painter;
+      }
       painter.paint(canvas, ui.Offset(sticker.x, sticker.y));
     }
   }
@@ -587,6 +542,223 @@ class CanvasRenderer extends CustomPainter {
         oldDelegate.backgroundImage != backgroundImage ||
         oldDelegate.pageId != pageId ||
         oldDelegate.cacheRevision != cacheRevision ||
+        oldDelegate.showRuler != showRuler ||
+        oldDelegate.includeLiveOverlay != includeLiveOverlay;
+  }
+}
+
+/// Top live overlay painter rendered inside its own [RepaintBoundary] so active
+/// strokes, hover cursor rings, laser trails, and lasso draws never repaint the
+/// underlying paper, cached stroke tiles, or cached text layout layer.
+class CanvasLiveOverlayRenderer extends CustomPainter {
+  final CanvasRenderFrameState frameState;
+  final double devicePixelRatio;
+  final ui.FragmentShader? grainShader;
+  final bool showRuler;
+
+  CanvasLiveOverlayRenderer({
+    required this.frameState,
+    required this.devicePixelRatio,
+    this.grainShader,
+    this.showRuler = false,
+  }) : super(repaint: frameState.liveRevision);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cameraOffset = frameState.cameraOffset;
+    final zoom = frameState.zoom;
+    final vertices = frameState.activeVertices;
+    final activeIsTilted = frameState.activeIsTilted;
+    final activeFilledPath = frameState.activeFilledPath;
+    final activeFilledColor = frameState.activeFilledColor;
+    final lasso = frameState.lassoPath;
+    final selBounds = frameState.selectionBounds;
+    final eraser = frameState.eraserCursorWorld;
+    final eraserRadius = frameState.eraserRadius;
+    final laser = frameState.laserPoint;
+    final laserTrail = frameState.laserTrail;
+    final hover = frameState.hoverPoint;
+    final hoverBrushRadius = frameState.hoverBrushRadius;
+
+    canvas.save();
+    canvas.translate(cameraOffset.dx, cameraOffset.dy);
+    canvas.scale(zoom);
+
+    if (activeFilledPath != null && activeFilledColor != null) {
+      canvas.drawPath(
+        activeFilledPath,
+        Paint()
+          ..color = activeFilledColor.withValues(alpha: 0.24)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawPath(
+        activeFilledPath,
+        Paint()
+          ..color = activeFilledColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = hoverBrushRadius * 2.0,
+      );
+    }
+
+    if (vertices != null) {
+      final solidPaint = Paint()..isAntiAlias = true;
+      Paint activePaint = solidPaint;
+      BlendMode blend = BlendMode.srcOver;
+      final shader = grainShader;
+      if (activeIsTilted && shader != null) {
+        shader
+          ..setFloat(0, cameraOffset.dx)
+          ..setFloat(1, cameraOffset.dy)
+          ..setFloat(2, zoom)
+          ..setFloat(3, devicePixelRatio)
+          ..setFloat(4, 0.85);
+        activePaint = Paint()
+          ..isAntiAlias = true
+          ..shader = shader;
+        blend = BlendMode.modulate;
+      }
+      canvas.drawVertices(vertices, blend, activePaint);
+    }
+
+    drawOverlays(
+      canvas: canvas,
+      zoom: zoom,
+      lasso: lasso,
+      selBounds: selBounds,
+      eraser: eraser,
+      eraserRadius: eraserRadius,
+      laser: laser,
+      laserTrail: laserTrail,
+      hover: hover,
+      hoverBrushRadius: hoverBrushRadius,
+    );
+
+    canvas.restore();
+
+    if (showRuler) {
+      CanvasRenderer.drawRulerOverlay(
+          canvas, size, frameState.rulerCenter, frameState.rulerAngleRad);
+    }
+  }
+
+  static void drawOverlays({
+    required Canvas canvas,
+    required double zoom,
+    required Path? lasso,
+    required ui.Rect? selBounds,
+    required ui.Offset? eraser,
+    required double eraserRadius,
+    required ui.Offset? laser,
+    required List<ui.Offset> laserTrail,
+    required ui.Offset? hover,
+    required double hoverBrushRadius,
+  }) {
+    if (lasso != null) {
+      canvas.drawPath(
+        lasso,
+        Paint()
+          ..color = const Color(0xFF3D5AFE).withValues(alpha: 0.14)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawPath(
+        lasso,
+        Paint()
+          ..color = const Color(0xFF3D5AFE)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.8 / zoom,
+      );
+    }
+
+    if (selBounds != null) {
+      canvas.drawRect(
+        selBounds,
+        Paint()
+          ..color = const Color(0xFF3D5AFE).withValues(alpha: 0.08)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawRect(
+        selBounds,
+        Paint()
+          ..color = const Color(0xFF3D5AFE)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0 / zoom,
+      );
+      final handleR = 4.5 / zoom;
+      final handlePaint = Paint()..color = const Color(0xFF3D5AFE);
+      for (final corner in [
+        selBounds.topLeft,
+        selBounds.topRight,
+        selBounds.bottomLeft,
+        selBounds.bottomRight,
+      ]) {
+        canvas.drawCircle(corner, handleR, handlePaint);
+      }
+    }
+
+    if (eraser != null) {
+      final fill = Paint()..color = Colors.grey.withValues(alpha: 0.22);
+      final ring = Paint()
+        ..color = const Color(0xFF3D5AFE)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5 / zoom;
+      canvas.drawCircle(eraser, eraserRadius / zoom, fill);
+      canvas.drawCircle(eraser, eraserRadius / zoom, ring);
+    }
+
+    if (laserTrail.length >= 2) {
+      for (int i = 1; i < laserTrail.length; i++) {
+        final t = i / laserTrail.length;
+        canvas.drawLine(
+          laserTrail[i - 1],
+          laserTrail[i],
+          Paint()
+            ..color = const Color(0xFFEF4444).withValues(alpha: t * 0.85)
+            ..strokeWidth = (2.5 + t * 4.5) / zoom
+            ..strokeCap = StrokeCap.round,
+        );
+      }
+    }
+
+    if (laser != null) {
+      canvas.drawCircle(
+        laser,
+        9.0 / zoom,
+        Paint()
+          ..color = const Color(0xFFEF4444).withValues(alpha: 0.35)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
+      );
+      canvas.drawCircle(
+        laser,
+        4.2 / zoom,
+        Paint()..color = const Color(0xFFDC2626),
+      );
+    }
+
+    if (hover != null) {
+      final r = math.max(hoverBrushRadius, 2.0);
+      canvas.drawCircle(
+        hover,
+        r,
+        Paint()
+          ..color = const Color(0xFF3D5AFE).withValues(alpha: 0.14)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawCircle(
+        hover,
+        r,
+        Paint()
+          ..color = const Color(0xFF3D5AFE).withValues(alpha: 0.72)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2 / zoom,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CanvasLiveOverlayRenderer oldDelegate) {
+    return oldDelegate.frameState != frameState ||
+        oldDelegate.devicePixelRatio != devicePixelRatio ||
+        oldDelegate.grainShader != grainShader ||
         oldDelegate.showRuler != showRuler;
   }
 }

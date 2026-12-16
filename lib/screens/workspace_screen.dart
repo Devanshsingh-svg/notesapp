@@ -1520,8 +1520,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                   child: Row(
                     children: [
                       Expanded(
-                        child: Container(
-                          margin: _focusMode
+                        child: Padding(
+                          padding: _focusMode
                               ? EdgeInsets.zero
                               : EdgeInsets.fromLTRB(
                                   _dockEdge == _DockEdge.left && !_toolbarCollapsed
@@ -1533,14 +1533,6 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                       : 0,
                                   0,
                                 ),
-                          decoration: BoxDecoration(
-                            boxShadow: const [
-                              BoxShadow(
-                                color: Color(0x14000000),
-                                blurRadius: 20,
-                              ),
-                            ],
-                          ),
                           child: RepaintBoundary(
                             child: Listener(
                               onPointerDown: (_) {
@@ -2327,9 +2319,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                   _toolMode = mode;
                   _activePopover = popover;
                 }),
-        child: AnimatedContainer(
-          duration: InkwellDurations.fast,
-          curve: InkwellCurves.standard,
+        child: Container(
           width: 40,
           height: 40,
           alignment: Alignment.center,

@@ -16,6 +16,7 @@ class NotebookRepository {
 
   static const int maxCachedNotebooks = 5;
   final LinkedHashMap<String, Notebook> _lruCache = LinkedHashMap();
+  final Map<String, Future<Notebook?>> _inFlightLoads = {};
 
   Database? _db;
 
@@ -301,6 +302,10 @@ class NotebookRepository {
         await _ensureColumn(db, 'flashcards', 'repetitions', 'INTEGER DEFAULT 0');
         await _ensureColumn(db, 'flashcards', 'next_review', 'TEXT');
         await _ensureIndexes(db);
+        try {
+          await db.rawQuery('PRAGMA journal_mode = WAL;');
+          await db.execute('PRAGMA synchronous = NORMAL;');
+        } catch (_) {}
       },
     );
     return _db!;
@@ -537,7 +542,7 @@ class NotebookRepository {
   }
 
   Future<void> prefetchNotebook(String id) async {
-    if (_lruCache.containsKey(id)) return;
+    if (_lruCache.containsKey(id) || _inFlightLoads.containsKey(id)) return;
     await loadNotebook(id);
   }
 
@@ -634,8 +639,8 @@ class NotebookRepository {
         .recordMeasure('save_full', sw.elapsedMicroseconds / 1000.0);
   }
 
-  /// Load [Notebook] by id from the 5-entry LRU cache or SQLite.
-  Future<Notebook?> loadNotebook(String id, {bool bypassCache = false}) async {
+  /// Load [Notebook] by id from the 5-entry LRU cache or SQLite (deduplicated).
+  Future<Notebook?> loadNotebook(String id, {bool bypassCache = false}) {
     final sw = Stopwatch()..start();
     if (!bypassCache && _lruCache.containsKey(id)) {
       final cached = _lruCache[id]!;
@@ -643,9 +648,19 @@ class NotebookRepository {
       sw.stop();
       InkwellPerfMonitor.instance
           .recordMeasure('notebook_open', sw.elapsedMicroseconds / 1000.0);
-      return cached;
+      return Future.value(cached);
     }
 
+    if (!bypassCache && _inFlightLoads.containsKey(id)) {
+      return _inFlightLoads[id]!;
+    }
+
+    final future = _loadNotebookFromDb(id, sw);
+    _inFlightLoads[id] = future;
+    return future.whenComplete(() => _inFlightLoads.remove(id));
+  }
+
+  Future<Notebook?> _loadNotebookFromDb(String id, Stopwatch sw) async {
     final db = await _database;
     final rows = await db.query(
       'notebooks',
@@ -655,18 +670,23 @@ class NotebookRepository {
     );
     if (rows.isEmpty) return null;
     final row = rows[0];
-    final pages = await _loadPages(db, id);
-    final audioRows = await db.query(
-      'audio_recordings',
-      where: 'notebook_id = ?',
-      whereArgs: [id],
-      orderBy: 'created_at DESC',
-    );
-    final cardRows = await db.query(
-      'flashcards',
-      where: 'notebook_id = ?',
-      whereArgs: [id],
-    );
+    final extra = await Future.wait([
+      _loadPages(db, id),
+      db.query(
+        'audio_recordings',
+        where: 'notebook_id = ?',
+        whereArgs: [id],
+        orderBy: 'created_at DESC',
+      ),
+      db.query(
+        'flashcards',
+        where: 'notebook_id = ?',
+        whereArgs: [id],
+      ),
+    ]);
+    final pages = extra[0] as List<NotePage>;
+    final audioRows = extra[1] as List<Map<String, Object?>>;
+    final cardRows = extra[2] as List<Map<String, Object?>>;
 
     final loaded = Notebook(
       id: row['id'] as String,
@@ -960,15 +980,16 @@ class NotebookRepository {
       whereArgs: [notebookId],
       orderBy: 'page_index ASC',
     );
-    final pages = <NotePage>[];
-    for (final row in pageRows) {
+    final pages = await Future.wait(pageRows.map((row) async {
       final pageId = row['id'] as String;
-      final strokes = await _loadStrokes(db, pageId);
-      final textBlocks = await _loadTextBlocks(db, pageId);
-      final stickers = await _loadStickers(db, pageId);
-      final stickyNotes = await _loadStickyNotes(db, pageId);
-      final images = await _loadImages(db, pageId);
-      pages.add(NotePage(
+      final parts = await Future.wait([
+        _loadStrokes(db, pageId),
+        _loadTextBlocks(db, pageId),
+        _loadStickers(db, pageId),
+        _loadStickyNotes(db, pageId),
+        _loadImages(db, pageId),
+      ]);
+      return NotePage(
         id: pageId,
         pageIndex: row['page_index'] as int,
         paperConfig: PaperConfig(
@@ -980,42 +1001,52 @@ class NotebookRepository {
           lineColorHex: row['line_color_hex'] as String,
           backgroundColorHex: row['background_color_hex'] as String,
         ),
-        strokes: strokes,
-        textBlocks: textBlocks,
-        stickers: stickers,
-        stickyNotes: stickyNotes,
-        images: images,
+        strokes: parts[0] as List<Stroke>,
+        textBlocks: parts[1] as List<TextNoteBlock>,
+        stickers: parts[2] as List<StickerItem>,
+        stickyNotes: parts[3] as List<StickyNoteItem>,
+        images: parts[4] as List<CanvasImageItem>,
         backgroundImagePath: row['background_image_path'] as String?,
         searchableText: row['searchable_text'] as String? ?? '',
-      ));
-    }
+      );
+    }));
     return pages;
   }
 
   Future<List<Stroke>> _loadStrokes(Database db, String pageId) async {
-    final strokeRows = await db.query('strokes', where: 'page_id = ?', whereArgs: [pageId]);
+    final results = await Future.wait([
+      db.query('strokes', where: 'page_id = ?', whereArgs: [pageId]),
+      db.rawQuery(
+        'SELECT sp.stroke_id, sp.x, sp.y, sp.pressure, sp.altitude, sp.azimuth, sp.timestamp '
+        'FROM stroke_points sp '
+        'INNER JOIN strokes s ON sp.stroke_id = s.id '
+        'WHERE s.page_id = ? '
+        'ORDER BY sp.stroke_id ASC, sp.seq ASC',
+        [pageId],
+      ),
+    ]);
+    final strokeRows = results[0];
+    final allPointRows = results[1];
+
+    final pointsByStroke = <String, List<StrokePoint>>{};
+    for (final r in allPointRows) {
+      final sid = r['stroke_id'] as String;
+      (pointsByStroke[sid] ??= []).add(StrokePoint(
+        x: (r['x'] as num).toDouble(),
+        y: (r['y'] as num).toDouble(),
+        pressure: (r['pressure'] as num).toDouble(),
+        altitude: (r['altitude'] as num).toDouble(),
+        azimuth: (r['azimuth'] as num).toDouble(),
+        timestamp: (r['timestamp'] as num).toDouble(),
+      ));
+    }
+
     final strokes = <Stroke>[];
     for (final row in strokeRows) {
       final strokeId = row['id'] as String;
-      final pointRows = await db.query(
-        'stroke_points',
-        where: 'stroke_id = ?',
-        whereArgs: [strokeId],
-        orderBy: 'seq ASC',
-      );
-      final points = pointRows
-          .map((r) => StrokePoint(
-                x: (r['x'] as num).toDouble(),
-                y: (r['y'] as num).toDouble(),
-                pressure: (r['pressure'] as num).toDouble(),
-                altitude: (r['altitude'] as num).toDouble(),
-                azimuth: (r['azimuth'] as num).toDouble(),
-                timestamp: (r['timestamp'] as num).toDouble(),
-              ))
-          .toList();
       strokes.add(Stroke(
         id: strokeId,
-        points: points,
+        points: pointsByStroke[strokeId] ?? const [],
         colorHex: row['color_hex'] as String,
         lineWidth: (row['line_width'] as num).toDouble(),
         toolType: row['tool_type'] as String,

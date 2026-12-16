@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:custom_note_app/canvas/canvas_renderer.dart';
 import 'package:custom_note_app/canvas/stroke_tile_cache.dart';
 import 'package:custom_note_app/engine/stroke_tessellator.dart';
 import 'package:custom_note_app/models/notebook_models.dart';
@@ -75,6 +76,21 @@ void main() {
       cache.disposeAll();
       expect(cache.tileCount, 0);
       expect(cache.bytesUsed, 0);
+    });
+
+    test('CanvasRenderFrameState isolates live ink updates from committed canvas', () {
+      final frameState = CanvasRenderFrameState();
+      final committedBefore = frameState.committedRevision.value;
+      final liveBefore = frameState.liveRevision.value;
+
+      frameState.notifyLiveOnly();
+      expect(frameState.liveRevision.value, liveBefore + 1);
+      expect(frameState.committedRevision.value, committedBefore);
+
+      frameState.notifyFrame();
+      expect(frameState.liveRevision.value, liveBefore + 2);
+      expect(frameState.committedRevision.value, committedBefore + 1);
+      frameState.dispose();
     });
   });
 

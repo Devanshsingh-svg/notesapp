@@ -67,16 +67,22 @@ class InkwellMotionPrefs {
     required this.isLowEndDevice,
   });
 
+  static final int _cpuCores = _readCpuCores();
+
+  static int _readCpuCores() {
+    try {
+      return Platform.numberOfProcessors;
+    } catch (_) {
+      return 8;
+    }
+  }
+
   static InkwellMotionPrefs of(BuildContext context) {
     final disableAnims = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final accessible = MediaQuery.maybeAccessibleNavigationOf(context) ?? false;
-    int cores = 8;
-    try {
-      cores = Platform.numberOfProcessors;
-    } catch (_) {}
     return InkwellMotionPrefs(
       reducedMotion: disableAnims || accessible,
-      isLowEndDevice: cores <= 4,
+      isLowEndDevice: _cpuCores <= 4,
     );
   }
 
@@ -141,7 +147,13 @@ class _InkwellPressableState extends State<InkwellPressable>
   void _release() {
     if (_ctrl.value == 0.0) return;
     _ctrl.animateWith(
-      SpringSimulation(InkwellSprings.snappy, _ctrl.value, 0.0, -2.5),
+      SpringSimulation(
+        InkwellSprings.snappy,
+        _ctrl.value,
+        0.0,
+        -2.5,
+        tolerance: const Tolerance(distance: 0.008, velocity: 0.08),
+      ),
     );
   }
 
@@ -150,7 +162,7 @@ class _InkwellPressableState extends State<InkwellPressable>
     final prefs = InkwellMotionPrefs.of(context);
     return Listener(
       behavior: HitTestBehavior.translucent,
-      onPointerDown: (_) => _pressDown(),
+      onPointerDown: widget.enabled ? (_) => _pressDown() : null,
       onPointerUp: (_) => _release(),
       onPointerCancel: (_) => _release(),
       child: GestureDetector(
@@ -161,19 +173,13 @@ class _InkwellPressableState extends State<InkwellPressable>
           animation: _ctrl,
           builder: (_, child) {
             final t = _ctrl.value;
-            if (prefs.reducedMotion) {
-              return Opacity(
-                opacity: 1.0 - t * 0.14,
-                child: child,
-              );
+            if (t == 0.0 || prefs.reducedMotion) {
+              return child!;
             }
             final scale = 1.0 - (1.0 - widget.pressedScale) * t;
             return Transform.scale(
               scale: scale,
-              child: Opacity(
-                opacity: 1.0 - t * 0.06,
-                child: child,
-              ),
+              child: child,
             );
           },
           child: widget.child,

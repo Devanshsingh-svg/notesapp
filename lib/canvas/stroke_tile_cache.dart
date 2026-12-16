@@ -176,6 +176,9 @@ class StrokeTileCache {
     return _tiles[key]!.image;
   }
 
+  /// Returns true if a tile entry (clean or dirty) exists for [key].
+  bool hasEntry(TileKey key) => _tiles.containsKey(key);
+
   /// Synchronously return the resident tile image for [key], or `null` if it
   /// is not yet cached (or is dirty). Use this from `CustomPainter.paint`
   /// where async rasterization is not possible; pair with [getTile] to fetch
