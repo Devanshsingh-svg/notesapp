@@ -24,10 +24,13 @@ enum CanvasToolMode {
   shape,
   textBox,
   sticker,
+  stickyNote,
+  laser,
 }
 
 enum CanvasShapeType {
   line('Line'),
+  curve('Curve'),
   rectangle('Rectangle'),
   circle('Circle'),
   triangle('Triangle'),
@@ -57,6 +60,7 @@ class InfiniteNoteCanvas extends StatefulWidget {
   final double simulatedTiltDegrees;
   final bool autoConvertToFont;
   final bool beautifyHandwriting;
+  final bool eraseHighlighterOnly;
   final String activeFontFamily;
   final String selectedSticker;
   final bool showRuler;
@@ -66,6 +70,8 @@ class InfiniteNoteCanvas extends StatefulWidget {
   final ValueChanged<bool>? onSelectionChanged;
   final Future<void> Function(Offset worldPos, TextNoteBlock? existing)?
       onTextBoxRequested;
+  final Future<void> Function(Offset worldPos, StickyNoteItem? existing)?
+      onStickyNoteRequested;
   final VoidCallback onHistoryChanged;
   final ValueChanged<double>? onZoomChanged;
 
@@ -81,6 +87,7 @@ class InfiniteNoteCanvas extends StatefulWidget {
     required this.simulatedTiltDegrees,
     this.autoConvertToFont = false,
     this.beautifyHandwriting = false,
+    this.eraseHighlighterOnly = false,
     this.activeFontFamily = 'Caveat',
     this.selectedSticker = '⭐',
     this.showRuler = false,
@@ -89,6 +96,7 @@ class InfiniteNoteCanvas extends StatefulWidget {
     this.onStrokeAudioSeek,
     this.onSelectionChanged,
     this.onTextBoxRequested,
+    this.onStickyNoteRequested,
     required this.onHistoryChanged,
     this.onZoomChanged,
   });
@@ -162,11 +170,21 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
   bool _draggingSelection = false;
   Offset? _lastDragWorld;
 
-  // Text / Sticker dragging
+  // Text / Sticker / StickyNote / Image dragging
   TextNoteBlock? _draggingTextBlock;
   StickerItem? _draggingSticker;
+  StickyNoteItem? _draggingStickyNote;
+  CanvasImageItem? _draggingImage;
   Offset? _tapDownWorld;
   bool _dragMoved = false;
+
+  // Laser pointer trail
+  Offset? _laserPoint;
+  final List<Offset> _laserTrail = [];
+  Timer? _laserClearTimer;
+
+  // Decoded canvas images
+  final Map<String, ui.Image> _decodedImages = {};
 
   // Interactive ruler state (screen space)
   Offset _rulerCenter = Offset.zero;
@@ -203,12 +221,14 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     _tileCache = StrokeTileCache(rasterize: _rasterizeTile);
     _loadGrainShader();
     _loadBackgroundImageIfNeeded();
+    _decodePageImagesIfNeeded();
     _rebuildIndex();
   }
 
   @override
   void dispose() {
     _autoConvertTimer?.cancel();
+    _laserClearTimer?.cancel();
     super.dispose();
   }
 
@@ -229,6 +249,9 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     }
     if (oldWidget.page.backgroundImagePath != widget.page.backgroundImagePath) {
       _loadBackgroundImageIfNeeded();
+    }
+    if (oldWidget.page.id != widget.page.id) {
+      _decodePageImagesIfNeeded();
     }
     final bucket = _bucketForZoom(_zoom);
     if (oldWidget.page.id != widget.page.id || bucket != _zoomBucket) {
@@ -297,9 +320,77 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     _rebuildIndex();
   }
 
+  Future<void> _decodePageImagesIfNeeded() async {
+    for (final item in widget.page.images) {
+      if (_decodedImages.containsKey(item.id)) continue;
+      try {
+        final file = File(item.filePath);
+        if (!await file.exists()) continue;
+        final bytes = await file.readAsBytes();
+        final completer = Completer<ui.Image>();
+        ui.decodeImageFromList(bytes, completer.complete);
+        final img = await completer.future;
+        if (mounted) {
+          setState(() => _decodedImages[item.id] = img);
+        }
+      } catch (e) {
+        debugPrint('Canvas image decode failed: $e');
+      }
+    }
+  }
+
+  Future<void> addCanvasImage(String filePath) async {
+    final centerWorld = _screenToWorld(
+      Offset(_screenSize.width * 0.5, _screenSize.height * 0.45),
+    );
+    double w = 240.0;
+    double h = 180.0;
+    ui.Image? decoded;
+    try {
+      final bytes = await File(filePath).readAsBytes();
+      final completer = Completer<ui.Image>();
+      ui.decodeImageFromList(bytes, completer.complete);
+      decoded = await completer.future;
+      final aspect = decoded.height / math.max(decoded.width, 1);
+      w = 260.0;
+      h = (w * aspect).clamp(90.0, 420.0);
+    } catch (_) {}
+
+    final item = CanvasImageItem(
+      id: 'img_${DateTime.now().microsecondsSinceEpoch}',
+      filePath: filePath,
+      x: centerWorld.dx - w / 2,
+      y: centerWorld.dy - h / 2,
+      width: w,
+      height: h,
+    );
+    widget.page.images.add(item);
+    if (decoded != null) {
+      _decodedImages[item.id] = decoded;
+    }
+    _overlayRevision++;
+    widget.onHistoryChanged();
+    if (mounted) setState(() {});
+  }
+
+  void upsertStickyNote(StickyNoteItem note, {bool delete = false}) {
+    final idx = widget.page.stickyNotes.indexWhere((n) => n.id == note.id);
+    if (delete) {
+      if (idx != -1) widget.page.stickyNotes.removeAt(idx);
+    } else if (idx != -1) {
+      widget.page.stickyNotes[idx] = note;
+    } else {
+      widget.page.stickyNotes.add(note);
+    }
+    _overlayRevision++;
+    widget.onHistoryChanged();
+    setState(() {});
+  }
+
   void refreshFromModel() {
     _overlayRevision++;
     _loadBackgroundImageIfNeeded();
+    _decodePageImagesIfNeeded();
     _rebuildIndex();
     setState(() {});
   }
@@ -777,6 +868,35 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
       return;
     }
 
+    if (widget.toolMode == CanvasToolMode.stickyNote) {
+      _tapDownWorld = worldPos;
+      _dragMoved = false;
+      _draggingStickyNote = _hitTestStickyNote(worldPos);
+      _lastDragWorld = worldPos;
+      return;
+    }
+
+    if (widget.toolMode == CanvasToolMode.laser) {
+      _laserClearTimer?.cancel();
+      _laserPoint = worldPos;
+      _laserTrail
+        ..clear()
+        ..add(worldPos);
+      setState(() {});
+      return;
+    }
+
+    // Allow dragging inserted images with Lasso or Text/Sticker tools if hit
+    final hitImg = _hitTestCanvasImage(worldPos);
+    if (hitImg != null &&
+        (widget.toolMode == CanvasToolMode.textBox ||
+            widget.toolMode == CanvasToolMode.sticker)) {
+      _draggingImage = hitImg;
+      _lastDragWorld = worldPos;
+      _dragMoved = false;
+      return;
+    }
+
     if (widget.toolMode == CanvasToolMode.shape) {
       _shapeStartWorld = worldPos;
       _currentStroke = _buildShapeStroke(worldPos, worldPos);
@@ -894,6 +1014,40 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
       return;
     }
 
+    if (widget.toolMode == CanvasToolMode.stickyNote &&
+        _draggingStickyNote != null &&
+        _lastDragWorld != null) {
+      final delta = worldPos - _lastDragWorld!;
+      if ((worldPos - (_tapDownWorld ?? worldPos)).distance > 4) {
+        _dragMoved = true;
+      }
+      _draggingStickyNote!.x += delta.dx;
+      _draggingStickyNote!.y += delta.dy;
+      _lastDragWorld = worldPos;
+      _overlayRevision++;
+      setState(() {});
+      return;
+    }
+
+    if (_draggingImage != null && _lastDragWorld != null) {
+      final delta = worldPos - _lastDragWorld!;
+      _dragMoved = true;
+      _draggingImage!.x += delta.dx;
+      _draggingImage!.y += delta.dy;
+      _lastDragWorld = worldPos;
+      _overlayRevision++;
+      setState(() {});
+      return;
+    }
+
+    if (widget.toolMode == CanvasToolMode.laser) {
+      _laserPoint = worldPos;
+      _laserTrail.add(worldPos);
+      if (_laserTrail.length > 26) _laserTrail.removeAt(0);
+      setState(() {});
+      return;
+    }
+
     if (widget.toolMode == CanvasToolMode.shape && _shapeStartWorld != null) {
       _currentStroke = _buildShapeStroke(_shapeStartWorld!, worldPos);
       _activeVertices = StrokeTessellator.tessellateSingle(_currentStroke!);
@@ -1001,6 +1155,41 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
       return;
     }
 
+    if (widget.toolMode == CanvasToolMode.stickyNote) {
+      final tappedNote = _draggingStickyNote;
+      final moved = _dragMoved;
+      final tapWorld = _tapDownWorld ?? _screenToWorld(event.localPosition);
+      _draggingStickyNote = null;
+      _tapDownWorld = null;
+      _lastDragWorld = null;
+      if (moved) {
+        widget.onHistoryChanged();
+      } else {
+        widget.onStickyNoteRequested?.call(tapWorld, tappedNote);
+      }
+      return;
+    }
+
+    if (_draggingImage != null) {
+      _draggingImage = null;
+      _lastDragWorld = null;
+      if (_dragMoved) widget.onHistoryChanged();
+      return;
+    }
+
+    if (widget.toolMode == CanvasToolMode.laser) {
+      _laserClearTimer?.cancel();
+      _laserClearTimer = Timer(const Duration(milliseconds: 1100), () {
+        if (mounted) {
+          setState(() {
+            _laserPoint = null;
+            _laserTrail.clear();
+          });
+        }
+      });
+      return;
+    }
+
     if (widget.toolMode == CanvasToolMode.shape) {
       _shapeStartWorld = null;
     }
@@ -1090,6 +1279,22 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
           pts.add(Offset.lerp(start, end, i / 20)!);
         }
         break;
+      case CanvasShapeType.curve:
+        final mid = Offset.lerp(start, end, 0.5)!;
+        final span = (end - start).distance;
+        final perp = span > 1
+            ? Offset(-(end.dy - start.dy) / span, (end.dx - start.dx) / span)
+            : const Offset(0, -1);
+        final ctrl = mid + perp * (span * 0.35);
+        for (int i = 0; i <= 28; i++) {
+          final t = i / 28;
+          final omt = 1.0 - t;
+          pts.add(Offset(
+            omt * omt * start.dx + 2 * omt * t * ctrl.dx + t * t * end.dx,
+            omt * omt * start.dy + 2 * omt * t * ctrl.dy + t * t * end.dy,
+          ));
+        }
+        break;
       case CanvasShapeType.rectangle:
         final r = Rect.fromPoints(start, end);
         final corners = [
@@ -1177,6 +1382,23 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
       final r = Rect.fromLTWH(s.x, s.y, s.size * 1.2, s.size * 1.2)
           .inflate(10 / _zoom);
       if (r.contains(worldPos)) return s;
+    }
+    return null;
+  }
+
+  StickyNoteItem? _hitTestStickyNote(Offset worldPos) {
+    for (final n in widget.page.stickyNotes.reversed) {
+      final r = Rect.fromLTWH(n.x, n.y, n.width, n.height).inflate(8 / _zoom);
+      if (r.contains(worldPos)) return n;
+    }
+    return null;
+  }
+
+  CanvasImageItem? _hitTestCanvasImage(Offset worldPos) {
+    for (final img in widget.page.images.reversed) {
+      final r =
+          Rect.fromLTWH(img.x, img.y, img.width, img.height).inflate(6 / _zoom);
+      if (r.contains(worldPos)) return img;
     }
     return null;
   }
@@ -1369,13 +1591,21 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     final previous = List<Stroke>.from(widget.page.strokes);
 
     if (widget.toolMode == CanvasToolMode.strokeEraser) {
-      final hitIds = _spatialIndex.hitTestCircle(worldPos, radius);
-      final hitText = widget.page.textBlocks
-          .any((b) => _approxTextBounds(b).inflate(radius).contains(worldPos));
-      final hitSticker = widget.page.stickers.any((s) =>
-          Rect.fromLTWH(s.x, s.y, s.size * 1.2, s.size * 1.2)
-              .inflate(radius)
-              .contains(worldPos));
+      final rawHits = _spatialIndex.hitTestCircle(worldPos, radius);
+      final hitIds = widget.eraseHighlighterOnly
+          ? rawHits.where((id) {
+              final s = _spatialIndex.stroke(id);
+              return s?.toolType.toLowerCase() == 'highlighter';
+            }).toList()
+          : rawHits;
+      final hitText = !widget.eraseHighlighterOnly &&
+          widget.page.textBlocks
+              .any((b) => _approxTextBounds(b).inflate(radius).contains(worldPos));
+      final hitSticker = !widget.eraseHighlighterOnly &&
+          widget.page.stickers.any((s) =>
+              Rect.fromLTWH(s.x, s.y, s.size * 1.2, s.size * 1.2)
+                  .inflate(radius)
+                  .contains(worldPos));
 
       if (hitIds.isNotEmpty || hitText || hitSticker) {
         _pushUndoSnapshot();
@@ -1414,7 +1644,9 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
 
     final updated = <Stroke>[];
     for (final stroke in previous) {
-      if (!candidateIds.contains(stroke.id)) {
+      if (!candidateIds.contains(stroke.id) ||
+          (widget.eraseHighlighterOnly &&
+              stroke.toolType.toLowerCase() != 'highlighter')) {
         updated.add(stroke);
         continue;
       }
@@ -1610,6 +1842,9 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
             cacheRevision: _tileCache.rasterizeCount,
             textBlocks: widget.page.textBlocks,
             stickers: widget.page.stickers,
+            stickyNotes: widget.page.stickyNotes,
+            images: widget.page.images,
+            decodedImages: _decodedImages,
             overlayRevision: _overlayRevision,
             activeVertices: _activeVertices,
             activeIsTilted: _currentStroke?.hasTiltShading ?? false,
@@ -1621,6 +1856,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
             showRuler: widget.showRuler,
             rulerCenter: _rulerCenter,
             rulerAngleRad: _rulerAngleRad,
+            laserPoint: _laserPoint,
+            laserTrail: _laserTrail,
           ),
           size: Size.infinite,
         ),

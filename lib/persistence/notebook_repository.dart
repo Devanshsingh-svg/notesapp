@@ -36,6 +36,7 @@ class NotebookRepository {
             modification_date TEXT NOT NULL,
             folder_id TEXT,
             is_trashed INTEGER DEFAULT 0,
+            is_favorite INTEGER DEFAULT 0,
             trashed_at TEXT,
             passcode TEXT,
             cover_color_hex TEXT DEFAULT '#2563EB'
@@ -102,6 +103,31 @@ class NotebookRepository {
             x REAL NOT NULL,
             y REAL NOT NULL,
             size REAL NOT NULL,
+            FOREIGN KEY(page_id) REFERENCES pages(id)
+          );
+        ''');
+        await db.execute('''
+          CREATE TABLE sticky_notes (
+            id TEXT PRIMARY KEY,
+            page_id TEXT NOT NULL,
+            text TEXT NOT NULL,
+            x REAL NOT NULL,
+            y REAL NOT NULL,
+            width REAL NOT NULL,
+            height REAL NOT NULL,
+            color_hex TEXT NOT NULL,
+            FOREIGN KEY(page_id) REFERENCES pages(id)
+          );
+        ''');
+        await db.execute('''
+          CREATE TABLE canvas_images (
+            id TEXT PRIMARY KEY,
+            page_id TEXT NOT NULL,
+            file_path TEXT NOT NULL,
+            x REAL NOT NULL,
+            y REAL NOT NULL,
+            width REAL NOT NULL,
+            height REAL NOT NULL,
             FOREIGN KEY(page_id) REFERENCES pages(id)
           );
         ''');
@@ -194,8 +220,34 @@ class NotebookRepository {
             value TEXT NOT NULL
           );
         ''');
+        await db.execute('''
+          CREATE TABLE IF NOT EXISTS sticky_notes (
+            id TEXT PRIMARY KEY,
+            page_id TEXT NOT NULL,
+            text TEXT NOT NULL,
+            x REAL NOT NULL,
+            y REAL NOT NULL,
+            width REAL NOT NULL,
+            height REAL NOT NULL,
+            color_hex TEXT NOT NULL,
+            FOREIGN KEY(page_id) REFERENCES pages(id)
+          );
+        ''');
+        await db.execute('''
+          CREATE TABLE IF NOT EXISTS canvas_images (
+            id TEXT PRIMARY KEY,
+            page_id TEXT NOT NULL,
+            file_path TEXT NOT NULL,
+            x REAL NOT NULL,
+            y REAL NOT NULL,
+            width REAL NOT NULL,
+            height REAL NOT NULL,
+            FOREIGN KEY(page_id) REFERENCES pages(id)
+          );
+        ''');
         await _ensureColumn(db, 'notebooks', 'folder_id', 'TEXT');
         await _ensureColumn(db, 'notebooks', 'is_trashed', 'INTEGER DEFAULT 0');
+        await _ensureColumn(db, 'notebooks', 'is_favorite', 'INTEGER DEFAULT 0');
         await _ensureColumn(db, 'notebooks', 'trashed_at', 'TEXT');
         await _ensureColumn(db, 'notebooks', 'passcode', 'TEXT');
         await _ensureColumn(db, 'notebooks', 'cover_color_hex', "TEXT DEFAULT '#2563EB'");
@@ -226,6 +278,8 @@ class NotebookRepository {
     await db.execute('CREATE INDEX IF NOT EXISTS idx_points_stroke ON stroke_points(stroke_id);');
     await db.execute('CREATE INDEX IF NOT EXISTS idx_text_blocks_page ON text_blocks(page_id);');
     await db.execute('CREATE INDEX IF NOT EXISTS idx_stickers_page ON stickers(page_id);');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_sticky_notes_page ON sticky_notes(page_id);');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_canvas_images_page ON canvas_images(page_id);');
     await db.execute('CREATE INDEX IF NOT EXISTS idx_audio_notebook ON audio_recordings(notebook_id);');
     await db.execute('CREATE INDEX IF NOT EXISTS idx_flashcards_notebook ON flashcards(notebook_id);');
   }
@@ -281,14 +335,24 @@ class NotebookRepository {
     final db = await _database;
     final rows = await db.rawQuery('''
       SELECT n.id, n.title, n.creation_date, n.modification_date,
-             n.folder_id, n.is_trashed, n.trashed_at, n.passcode,
-             n.cover_color_hex,
+             n.folder_id, n.is_trashed, COALESCE(n.is_favorite, 0) AS is_favorite,
+             n.trashed_at, n.passcode, n.cover_color_hex,
              (SELECT COUNT(*) FROM pages p WHERE p.notebook_id = n.id) AS page_count
       FROM notebooks n
       ${includeTrashed ? '' : 'WHERE COALESCE(n.is_trashed, 0) = 0'}
       ORDER BY n.modification_date DESC
     ''');
     return rows;
+  }
+
+  Future<void> setNotebookFavorite(String notebookId, bool isFavorite) async {
+    final db = await _database;
+    await db.update(
+      'notebooks',
+      {'is_favorite': isFavorite ? 1 : 0},
+      where: 'id = ?',
+      whereArgs: [notebookId],
+    );
   }
 
   Future<void> moveNotebookToFolder(String notebookId, String? folderId) async {
@@ -342,6 +406,7 @@ class NotebookRepository {
           'modification_date': notebook.modificationDate.toIso8601String(),
           'folder_id': notebook.folderId,
           'is_trashed': notebook.isTrashed ? 1 : 0,
+          'is_favorite': notebook.isFavorite ? 1 : 0,
           'trashed_at': notebook.trashedAt?.toIso8601String(),
           'passcode': notebook.passcode,
           'cover_color_hex': notebook.coverColorHex,
@@ -368,6 +433,8 @@ class NotebookRepository {
           await txn.delete('strokes', where: 'page_id = ?', whereArgs: [pid]);
           await txn.delete('text_blocks', where: 'page_id = ?', whereArgs: [pid]);
           await txn.delete('stickers', where: 'page_id = ?', whereArgs: [pid]);
+          await txn.delete('sticky_notes', where: 'page_id = ?', whereArgs: [pid]);
+          await txn.delete('canvas_images', where: 'page_id = ?', whereArgs: [pid]);
           await txn.delete('pages', where: 'id = ?', whereArgs: [pid]);
         }
       }
@@ -432,6 +499,7 @@ class NotebookRepository {
       modificationDate: DateTime.parse(row['modification_date'] as String),
       folderId: row['folder_id'] as String?,
       isTrashed: (row['is_trashed'] as int? ?? 0) == 1,
+      isFavorite: (row['is_favorite'] as int? ?? 0) == 1,
       trashedAt: DateTime.tryParse(row['trashed_at'] as String? ?? ''),
       passcode: row['passcode'] as String?,
       coverColorHex: row['cover_color_hex'] as String? ?? '#2563EB',
@@ -468,6 +536,8 @@ class NotebookRepository {
         await txn.delete('strokes', where: 'page_id = ?', whereArgs: [page['id']]);
         await txn.delete('text_blocks', where: 'page_id = ?', whereArgs: [page['id']]);
         await txn.delete('stickers', where: 'page_id = ?', whereArgs: [page['id']]);
+        await txn.delete('sticky_notes', where: 'page_id = ?', whereArgs: [page['id']]);
+        await txn.delete('canvas_images', where: 'page_id = ?', whereArgs: [page['id']]);
         await txn.delete('pages', where: 'id = ?', whereArgs: [page['id']]);
       }
       await txn.delete('audio_recordings', where: 'notebook_id = ?', whereArgs: [notebookId]);
@@ -543,6 +613,8 @@ class NotebookRepository {
     final strokesSnapshot = List<Stroke>.from(page.strokes);
     final textBlocksSnapshot = List<TextNoteBlock>.from(page.textBlocks);
     final stickersSnapshot = List<StickerItem>.from(page.stickers);
+    final stickyNotesSnapshot = List<StickyNoteItem>.from(page.stickyNotes);
+    final imagesSnapshot = List<CanvasImageItem>.from(page.images);
 
     final batch = txn.batch();
     batch.delete(
@@ -615,6 +687,39 @@ class NotebookRepository {
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
     }
+    batch.delete('sticky_notes', where: 'page_id = ?', whereArgs: [page.id]);
+    for (final note in stickyNotesSnapshot) {
+      batch.insert(
+        'sticky_notes',
+        {
+          'id': note.id,
+          'page_id': page.id,
+          'text': note.text,
+          'x': note.x,
+          'y': note.y,
+          'width': note.width,
+          'height': note.height,
+          'color_hex': note.colorHex,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    batch.delete('canvas_images', where: 'page_id = ?', whereArgs: [page.id]);
+    for (final img in imagesSnapshot) {
+      batch.insert(
+        'canvas_images',
+        {
+          'id': img.id,
+          'page_id': page.id,
+          'file_path': img.filePath,
+          'x': img.x,
+          'y': img.y,
+          'width': img.width,
+          'height': img.height,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
     await batch.commit(noResult: true);
   }
 
@@ -631,6 +736,8 @@ class NotebookRepository {
       final strokes = await _loadStrokes(db, pageId);
       final textBlocks = await _loadTextBlocks(db, pageId);
       final stickers = await _loadStickers(db, pageId);
+      final stickyNotes = await _loadStickyNotes(db, pageId);
+      final images = await _loadImages(db, pageId);
       pages.add(NotePage(
         id: pageId,
         pageIndex: row['page_index'] as int,
@@ -646,6 +753,8 @@ class NotebookRepository {
         strokes: strokes,
         textBlocks: textBlocks,
         stickers: stickers,
+        stickyNotes: stickyNotes,
+        images: images,
         backgroundImagePath: row['background_image_path'] as String?,
         searchableText: row['searchable_text'] as String? ?? '',
       ));
@@ -711,6 +820,39 @@ class NotebookRepository {
               x: (r['x'] as num).toDouble(),
               y: (r['y'] as num).toDouble(),
               size: (r['size'] as num).toDouble(),
+            ))
+        .toList();
+  }
+
+  Future<List<StickyNoteItem>> _loadStickyNotes(
+      Database db, String pageId) async {
+    final rows =
+        await db.query('sticky_notes', where: 'page_id = ?', whereArgs: [pageId]);
+    return rows
+        .map((r) => StickyNoteItem(
+              id: r['id'] as String,
+              text: r['text'] as String,
+              x: (r['x'] as num).toDouble(),
+              y: (r['y'] as num).toDouble(),
+              width: (r['width'] as num).toDouble(),
+              height: (r['height'] as num).toDouble(),
+              colorHex: r['color_hex'] as String,
+            ))
+        .toList();
+  }
+
+  Future<List<CanvasImageItem>> _loadImages(
+      Database db, String pageId) async {
+    final rows =
+        await db.query('canvas_images', where: 'page_id = ?', whereArgs: [pageId]);
+    return rows
+        .map((r) => CanvasImageItem(
+              id: r['id'] as String,
+              filePath: r['file_path'] as String,
+              x: (r['x'] as num).toDouble(),
+              y: (r['y'] as num).toDouble(),
+              width: (r['width'] as num).toDouble(),
+              height: (r['height'] as num).toDouble(),
             ))
         .toList();
   }

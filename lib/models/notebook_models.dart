@@ -287,6 +287,102 @@ class StickerItem {
       );
 }
 
+class StickyNoteItem {
+  final String id;
+  String text;
+  double x;
+  double y;
+  double width;
+  double height;
+  String colorHex;
+
+  StickyNoteItem({
+    required this.id,
+    required this.text,
+    required this.x,
+    required this.y,
+    this.width = 180.0,
+    this.height = 150.0,
+    this.colorHex = '#FEF08A',
+  });
+
+  StickyNoteItem cloneWithNewId(String newId) => StickyNoteItem(
+        id: newId,
+        text: text,
+        x: x,
+        y: y,
+        width: width,
+        height: height,
+        colorHex: colorHex,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'text': text,
+        'x': x,
+        'y': y,
+        'width': width,
+        'height': height,
+        'colorHex': colorHex,
+      };
+
+  factory StickyNoteItem.fromJson(Map<String, dynamic> json) => StickyNoteItem(
+        id: json['id'] as String,
+        text: json['text'] as String? ?? '',
+        x: (json['x'] as num?)?.toDouble() ?? 0.0,
+        y: (json['y'] as num?)?.toDouble() ?? 0.0,
+        width: (json['width'] as num?)?.toDouble() ?? 180.0,
+        height: (json['height'] as num?)?.toDouble() ?? 150.0,
+        colorHex: json['colorHex'] as String? ?? '#FEF08A',
+      );
+}
+
+class CanvasImageItem {
+  final String id;
+  String filePath;
+  double x;
+  double y;
+  double width;
+  double height;
+
+  CanvasImageItem({
+    required this.id,
+    required this.filePath,
+    required this.x,
+    required this.y,
+    this.width = 240.0,
+    this.height = 180.0,
+  });
+
+  CanvasImageItem cloneWithNewId(String newId) => CanvasImageItem(
+        id: newId,
+        filePath: filePath,
+        x: x,
+        y: y,
+        width: width,
+        height: height,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'filePath': filePath,
+        'x': x,
+        'y': y,
+        'width': width,
+        'height': height,
+      };
+
+  factory CanvasImageItem.fromJson(Map<String, dynamic> json) =>
+      CanvasImageItem(
+        id: json['id'] as String,
+        filePath: json['filePath'] as String? ?? '',
+        x: (json['x'] as num?)?.toDouble() ?? 0.0,
+        y: (json['y'] as num?)?.toDouble() ?? 0.0,
+        width: (json['width'] as num?)?.toDouble() ?? 240.0,
+        height: (json['height'] as num?)?.toDouble() ?? 180.0,
+      );
+}
+
 class AudioRecordingMeta {
   final String id;
   final String filePath;
@@ -388,6 +484,8 @@ class NotePage {
   List<Stroke> strokes;
   List<TextNoteBlock> textBlocks;
   List<StickerItem> stickers;
+  List<StickyNoteItem> stickyNotes;
+  List<CanvasImageItem> images;
   String? backgroundImagePath;
   String searchableText;
 
@@ -398,10 +496,14 @@ class NotePage {
     required this.strokes,
     List<TextNoteBlock>? textBlocks,
     List<StickerItem>? stickers,
+    List<StickyNoteItem>? stickyNotes,
+    List<CanvasImageItem>? images,
     this.backgroundImagePath,
     this.searchableText = '',
   })  : textBlocks = textBlocks ?? [],
-        stickers = stickers ?? [];
+        stickers = stickers ?? [],
+        stickyNotes = stickyNotes ?? [],
+        images = images ?? [];
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -410,6 +512,8 @@ class NotePage {
         'strokes': strokes.map((s) => s.toJson()).toList(),
         'textBlocks': textBlocks.map((b) => b.toJson()).toList(),
         'stickers': stickers.map((s) => s.toJson()).toList(),
+        'stickyNotes': stickyNotes.map((n) => n.toJson()).toList(),
+        'images': images.map((img) => img.toJson()).toList(),
         if (backgroundImagePath != null)
           'backgroundImagePath': backgroundImagePath,
         'searchableText': searchableText,
@@ -430,6 +534,12 @@ class NotePage {
         stickers: (json['stickers'] as List<dynamic>? ?? [])
             .map((e) => StickerItem.fromJson(e as Map<String, dynamic>))
             .toList(),
+        stickyNotes: (json['stickyNotes'] as List<dynamic>? ?? [])
+            .map((e) => StickyNoteItem.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        images: (json['images'] as List<dynamic>? ?? [])
+            .map((e) => CanvasImageItem.fromJson(e as Map<String, dynamic>))
+            .toList(),
         backgroundImagePath: json['backgroundImagePath'] as String?,
         searchableText: json['searchableText'] as String? ?? '',
       );
@@ -442,6 +552,7 @@ class Notebook {
   DateTime modificationDate;
   String? folderId;
   bool isTrashed;
+  bool isFavorite;
   DateTime? trashedAt;
   String? passcode;
   String coverColorHex;
@@ -456,6 +567,7 @@ class Notebook {
     required this.modificationDate,
     this.folderId,
     this.isTrashed = false,
+    this.isFavorite = false,
     this.trashedAt,
     this.passcode,
     this.coverColorHex = '#2563EB',
@@ -474,6 +586,7 @@ class Notebook {
         'modificationDate': modificationDate.toIso8601String(),
         if (folderId != null) 'folderId': folderId,
         'isTrashed': isTrashed,
+        'isFavorite': isFavorite,
         if (trashedAt != null) 'trashedAt': trashedAt!.toIso8601String(),
         if (passcode != null) 'passcode': passcode,
         'coverColorHex': coverColorHex,
@@ -492,6 +605,7 @@ class Notebook {
                 DateTime.now(),
         folderId: json['folderId'] as String?,
         isTrashed: json['isTrashed'] as bool? ?? false,
+        isFavorite: json['isFavorite'] as bool? ?? false,
         trashedAt: DateTime.tryParse(json['trashedAt'] as String? ?? ''),
         passcode: json['passcode'] as String?,
         coverColorHex: json['coverColorHex'] as String? ?? '#2563EB',

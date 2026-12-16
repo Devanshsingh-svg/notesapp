@@ -37,6 +37,8 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
   List<Map<String, dynamic>> _notebooks = [];
   List<NoteFolder> _folders = [];
   String _searchQuery = '';
+  bool _favoritesOnly = false;
+  String _sortMode = 'recent'; // 'recent', 'title', 'pages'
 
   AppStrings get _s => AppStrings(widget.settings.languageCode);
 
@@ -67,12 +69,24 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
         list = list.where((n) => n['folder_id'] == _selectedFolderId);
       }
     }
+    if (_favoritesOnly && _navIndex != 3) {
+      list = list.where((n) => (n['is_favorite'] as int? ?? 0) == 1);
+    }
     if (_searchQuery.trim().isNotEmpty) {
       final q = _searchQuery.trim().toLowerCase();
       list = list.where(
           (n) => (n['title'] as String? ?? '').toLowerCase().contains(q));
     }
-    return list.toList();
+    final result = list.toList();
+    if (_sortMode == 'title') {
+      result.sort((a, b) => (a['title'] as String? ?? '')
+          .toLowerCase()
+          .compareTo((b['title'] as String? ?? '').toLowerCase()));
+    } else if (_sortMode == 'pages') {
+      result.sort((a, b) => ((b['page_count'] as num?)?.toInt() ?? 0)
+          .compareTo((a['page_count'] as num?)?.toInt() ?? 0));
+    }
+    return result;
   }
 
   Future<void> _openNotebookRow(Map<String, dynamic> row) async {
@@ -759,6 +773,46 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
               ],
             ),
           ),
+        if (_navIndex != 3)
+          SizedBox(
+            height: 44,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              children: [
+                FilterChip(
+                  avatar: Icon(
+                    _favoritesOnly
+                        ? Icons.star_rounded
+                        : Icons.star_border_rounded,
+                    size: 16,
+                    color: _favoritesOnly ? const Color(0xFFF59E0B) : null,
+                  ),
+                  label: const Text('Favorites'),
+                  selected: _favoritesOnly,
+                  onSelected: (v) => setState(() => _favoritesOnly = v),
+                ),
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  label: const Text('Recent'),
+                  selected: _sortMode == 'recent',
+                  onSelected: (_) => setState(() => _sortMode = 'recent'),
+                ),
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  label: const Text('Title A–Z'),
+                  selected: _sortMode == 'title',
+                  onSelected: (_) => setState(() => _sortMode = 'title'),
+                ),
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  label: const Text('Most Pages'),
+                  selected: _sortMode == 'pages',
+                  onSelected: (_) => setState(() => _sortMode = 'pages'),
+                ),
+              ],
+            ),
+          ),
         if (_navIndex == 3 && items.isNotEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -949,6 +1003,42 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                                               ),
                                             ),
                                           ],
+                                        ),
+                                      ),
+                                    ),
+                                    Positioned(
+                                      top: 6,
+                                      left: 20,
+                                      child: GestureDetector(
+                                        onTap: () async {
+                                          final isFav =
+                                              (row['is_favorite'] as int? ??
+                                                      0) ==
+                                                  1;
+                                          await _repo.setNotebookFavorite(
+                                              id, !isFav);
+                                          await _refreshLibrary();
+                                        },
+                                        child: Container(
+                                          padding: const EdgeInsets.all(4),
+                                          decoration: BoxDecoration(
+                                            color: Colors.black
+                                                .withValues(alpha: 0.22),
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: Icon(
+                                            (row['is_favorite'] as int? ?? 0) ==
+                                                    1
+                                                ? Icons.star_rounded
+                                                : Icons.star_border_rounded,
+                                            size: 16,
+                                            color:
+                                                (row['is_favorite'] as int? ??
+                                                            0) ==
+                                                        1
+                                                    ? const Color(0xFFFACC15)
+                                                    : Colors.white,
+                                          ),
                                         ),
                                       ),
                                     ),

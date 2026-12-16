@@ -29,9 +29,12 @@ class CanvasRenderer extends CustomPainter {
   final int zoomBucket;
   final int cacheRevision;
 
-  /// Text blocks & stickers rendered in world space.
+  /// Text blocks, stickers, sticky notes & images rendered in world space.
   final List<TextNoteBlock> textBlocks;
   final List<StickerItem> stickers;
+  final List<StickyNoteItem> stickyNotes;
+  final List<CanvasImageItem> images;
+  final Map<String, ui.Image> decodedImages;
   final int overlayRevision;
 
   /// Incremental stroke being drawn (null when idle).
@@ -54,6 +57,7 @@ class CanvasRenderer extends CustomPainter {
   final double rulerAngleRad;
 
   final ui.Offset? laserPoint;
+  final List<ui.Offset> laserTrail;
   final ui.Offset? hoverPoint;
 
   CanvasRenderer({
@@ -68,6 +72,9 @@ class CanvasRenderer extends CustomPainter {
     required this.cacheRevision,
     this.textBlocks = const [],
     this.stickers = const [],
+    this.stickyNotes = const [],
+    this.images = const [],
+    this.decodedImages = const {},
     this.overlayRevision = 0,
     this.activeVertices,
     this.activeIsTilted = false,
@@ -80,6 +87,7 @@ class CanvasRenderer extends CustomPainter {
     this.rulerCenter = ui.Offset.zero,
     this.rulerAngleRad = 0.0,
     this.laserPoint,
+    this.laserTrail = const [],
     this.hoverPoint,
   });
 
@@ -129,6 +137,10 @@ class CanvasRenderer extends CustomPainter {
     } else {
       _drawPaperPattern(canvas, visibleWorld);
     }
+
+    // ---- Layer 1.8: Inserted canvas images & sticky notes ----
+    _drawCanvasImages(canvas);
+    _drawStickyNotes(canvas);
 
     // ---- Layer 2: Cached committed tiles ----
     final solidPaint = Paint()..isAntiAlias = true;
@@ -216,10 +228,31 @@ class CanvasRenderer extends CustomPainter {
       canvas.drawCircle(eraser, eraserRadius / zoom, ring);
     }
 
+    if (laserTrail.length >= 2) {
+      for (int i = 1; i < laserTrail.length; i++) {
+        final t = i / laserTrail.length;
+        canvas.drawLine(
+          laserTrail[i - 1],
+          laserTrail[i],
+          Paint()
+            ..color = const Color(0xFFEF4444).withValues(alpha: t * 0.85)
+            ..strokeWidth = (2.5 + t * 4.5) / zoom
+            ..strokeCap = StrokeCap.round,
+        );
+      }
+    }
+
     if (laser != null) {
       canvas.drawCircle(
         laser,
-        4.0 / zoom,
+        9.0 / zoom,
+        Paint()
+          ..color = const Color(0xFFEF4444).withValues(alpha: 0.35)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
+      );
+      canvas.drawCircle(
+        laser,
+        4.2 / zoom,
         Paint()..color = const Color(0xFFDC2626),
       );
     }
@@ -413,6 +446,82 @@ class CanvasRenderer extends CustomPainter {
     }
   }
 
+  void _drawCanvasImages(Canvas canvas) {
+    for (final item in images) {
+      final dest = ui.Rect.fromLTWH(item.x, item.y, item.width, item.height);
+      final rrect = RRect.fromRectAndRadius(dest, const Radius.circular(8));
+      canvas.drawRRect(
+        rrect.shift(const ui.Offset(0, 3)),
+        Paint()
+          ..color = const Color(0x22000000)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
+      );
+      final img = decodedImages[item.id];
+      if (img != null) {
+        canvas.save();
+        canvas.clipRRect(rrect);
+        canvas.drawImageRect(
+          img,
+          ui.Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
+          dest,
+          Paint()..filterQuality = FilterQuality.medium,
+        );
+        canvas.restore();
+      } else {
+        canvas.drawRRect(rrect, Paint()..color = const Color(0xFFE2E8F0));
+      }
+    }
+  }
+
+  void _drawStickyNotes(Canvas canvas) {
+    for (final note in stickyNotes) {
+      final rect = ui.Rect.fromLTWH(note.x, note.y, note.width, note.height);
+      final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(10));
+      canvas.drawRRect(
+        rrect.shift(const ui.Offset(0, 4)),
+        Paint()
+          ..color = const Color(0x260F172A)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+      );
+      final baseColor = _parseBg(note.colorHex);
+      canvas.drawRRect(rrect, Paint()..color = baseColor);
+      canvas.drawRRect(
+        rrect,
+        Paint()
+          ..color = Colors.black.withValues(alpha: 0.08)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.0,
+      );
+      // Subtle folded-corner accent
+      final fold = Path()
+        ..moveTo(rect.right - 18, rect.bottom)
+        ..lineTo(rect.right, rect.bottom - 18)
+        ..lineTo(rect.right, rect.bottom)
+        ..close();
+      canvas.drawPath(
+        fold,
+        Paint()..color = Colors.black.withValues(alpha: 0.10),
+      );
+      if (note.text.isNotEmpty) {
+        final painter = TextPainter(
+          text: TextSpan(
+            text: note.text,
+            style: const TextStyle(
+              fontFamily: 'PatrickHand',
+              fontSize: 16,
+              color: Color(0xFF1E293B),
+              height: 1.25,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+          maxLines: 6,
+          ellipsis: '…',
+        )..layout(maxWidth: math.max(note.width - 22, 40));
+        painter.paint(canvas, ui.Offset(note.x + 11, note.y + 10));
+      }
+    }
+  }
+
   Color _parseBg(String hex) {
     final clean = hex.replaceAll('#', '').trim();
     final rgb = int.tryParse(clean, radix: 16) ?? 0xFFFDFB;
@@ -440,6 +549,7 @@ class CanvasRenderer extends CustomPainter {
         oldDelegate.rulerCenter != rulerCenter ||
         oldDelegate.rulerAngleRad != rulerAngleRad ||
         oldDelegate.laserPoint != laserPoint ||
+        oldDelegate.laserTrail.length != laserTrail.length ||
         oldDelegate.hoverPoint != hoverPoint;
   }
 }

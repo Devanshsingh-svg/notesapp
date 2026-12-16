@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../engine/input_controller.dart';
 import '../l10n/app_strings.dart';
@@ -74,6 +75,9 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
   ];
   bool _autoConvertToFont = false;
   bool _beautifyHandwriting = false;
+  bool _eraseHighlighterOnly = false;
+  bool _dockAtBottom = false;
+  bool _dualPageSplit = false;
   String _activeFontFamily = 'Caveat';
 
   static const List<String> _stickerOptions = [
@@ -525,6 +529,116 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _openStickyNoteDialog(
+    Offset worldPos,
+    StickyNoteItem? existing,
+  ) async {
+    final ctrl = TextEditingController(text: existing?.text ?? '');
+    String colorHex = existing?.colorHex ?? '#FEF08A';
+    const stickyColors = [
+      '#FEF08A',
+      '#FBCFE8',
+      '#BBF7D0',
+      '#BAE6FD',
+      '#DDD6FE',
+    ];
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text(existing == null ? 'New Sticky Note' : 'Edit Sticky Note'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: ctrl,
+                maxLines: 4,
+                autofocus: true,
+                decoration: InputDecoration(
+                  filled: true,
+                  fillColor: _colorFromHex(colorHex),
+                  hintText: 'Write a quick reminder...',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  for (final hex in stickyColors)
+                    GestureDetector(
+                      onTap: () => setDlg(() => colorHex = hex),
+                      child: Container(
+                        margin: const EdgeInsets.only(right: 8),
+                        width: 26,
+                        height: 26,
+                        decoration: BoxDecoration(
+                          color: _colorFromHex(hex),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: colorHex == hex
+                                ? const Color(0xFF2563EB)
+                                : Colors.black26,
+                            width: colorHex == hex ? 2.5 : 1,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+          actions: [
+            if (existing != null)
+              TextButton(
+                onPressed: () {
+                  _canvasKey.currentState
+                      ?.upsertStickyNote(existing, delete: true);
+                  Navigator.pop(ctx);
+                },
+                child:
+                    const Text('Delete', style: TextStyle(color: Colors.red)),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final txt = ctrl.text.trim();
+                if (txt.isNotEmpty) {
+                  final note = StickyNoteItem(
+                    id: existing?.id ??
+                        'stk_note_${DateTime.now().microsecondsSinceEpoch}',
+                    text: txt,
+                    x: existing?.x ?? worldPos.dx - 80,
+                    y: existing?.y ?? worldPos.dy - 60,
+                    width: existing?.width ?? 180,
+                    height: existing?.height ?? 150,
+                    colorHex: colorHex,
+                  );
+                  _canvasKey.currentState?.upsertStickyNote(note);
+                }
+                Navigator.pop(ctx);
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _insertImageFromDevice() async {
+    final res = await FilePicker.platform.pickFiles(type: FileType.image);
+    final path = res?.files.single.path;
+    if (path == null || path.isEmpty) return;
+    await _canvasKey.currentState?.addCanvasImage(path);
   }
 
   // ---- OCR Scan & Search ----
@@ -985,6 +1099,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final fg = isDark ? Colors.white : const Color(0xFF0F172A);
 
+    final isTablet = MediaQuery.sizeOf(context).width >= 720;
+
     return Scaffold(
       key: _scaffoldKey,
       backgroundColor: isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
@@ -996,37 +1112,75 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
         onDuplicatePage: _duplicatePage,
         onDeletePage: _deletePage,
       ),
-      body: SafeArea(
+      body: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
+              _canvasKey.currentState?.undo(),
+          const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
+              _canvasKey.currentState?.redo(),
+          const SingleActivator(LogicalKeyboardKey.keyZ, meta: true): () =>
+              _canvasKey.currentState?.undo(),
+        },
+        child: Focus(
+          autofocus: true,
+          child: SafeArea(
         child: Stack(
           children: [
-            // Full-bleed infinite vector canvas
+            // Full-bleed infinite vector canvas (+ optional tablet Dual-Page reference pane)
             Positioned.fill(
-              child: InfiniteNoteCanvas(
-                key: _canvasKey,
-                page: page,
-                toolMode: _toolMode,
-                shapeType: _shapeType,
-                brushStyle: _brushStyle,
-                selectedColorHex: _activeColorHex,
-                lineWidth: _activeLineWidth,
-                inputMode: _inputMode,
-                simulatedTiltDegrees: _simulatedTiltDegrees,
-                autoConvertToFont: _autoConvertToFont,
-                beautifyHandwriting: _beautifyHandwriting,
-                activeFontFamily: _activeFontFamily,
-                selectedSticker: _selectedSticker,
-                showRuler: _showRuler,
-                karaokeSyncMode: _karaokeSyncMode,
-                activeAudioOffsetProvider: _currentAudioOffsetMs,
-                onStrokeAudioSeek: (ms) => _playRecording(seekMs: ms),
-                onSelectionChanged: (hasSel) =>
-                    setState(() => _hasLassoSelection = hasSel),
-                onTextBoxRequested: _openTextBoxDialog,
-                onHistoryChanged: () {
-                  setState(() {});
-                  _saveNotebook();
-                },
-                onZoomChanged: (z) => setState(() {}),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: InfiniteNoteCanvas(
+                      key: _canvasKey,
+                      page: page,
+                      toolMode: _toolMode,
+                      shapeType: _shapeType,
+                      brushStyle: _brushStyle,
+                      selectedColorHex: _activeColorHex,
+                      lineWidth: _activeLineWidth,
+                      inputMode: _inputMode,
+                      simulatedTiltDegrees: _simulatedTiltDegrees,
+                      autoConvertToFont: _autoConvertToFont,
+                      beautifyHandwriting: _beautifyHandwriting,
+                      eraseHighlighterOnly: _eraseHighlighterOnly,
+                      activeFontFamily: _activeFontFamily,
+                      selectedSticker: _selectedSticker,
+                      showRuler: _showRuler,
+                      karaokeSyncMode: _karaokeSyncMode,
+                      activeAudioOffsetProvider: _currentAudioOffsetMs,
+                      onStrokeAudioSeek: (ms) => _playRecording(seekMs: ms),
+                      onSelectionChanged: (hasSel) =>
+                          setState(() => _hasLassoSelection = hasSel),
+                      onTextBoxRequested: _openTextBoxDialog,
+                      onStickyNoteRequested: _openStickyNoteDialog,
+                      onHistoryChanged: () {
+                        setState(() {});
+                        _saveNotebook();
+                      },
+                      onZoomChanged: (z) => setState(() {}),
+                    ),
+                  ),
+                  if (_dualPageSplit &&
+                      isTablet &&
+                      _notebook.pages.length > 1)
+                    Container(
+                      width: 320,
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF161B26)
+                            : const Color(0xFFF8FAFC),
+                        border: Border(
+                          left: BorderSide(
+                            color: isDark
+                                ? Colors.white12
+                                : const Color(0xFFE2E8F0),
+                          ),
+                        ),
+                      ),
+                      child: _buildDualPageReferencePane(),
+                    ),
+                ],
               ),
             ),
 
@@ -1179,6 +1333,17 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                           onSelected: (val) {
                             if (val == 'add_page') _addPage();
                             if (val == 'import_pdf') _importPdfIntoNotebook();
+                            if (val == 'insert_image') _insertImageFromDevice();
+                            if (val == 'dock_pos') {
+                              setState(() {
+                                _dockAtBottom = !_dockAtBottom;
+                                _dockOffset = Offset.zero;
+                              });
+                            }
+                            if (val == 'dual_page') {
+                              setState(
+                                  () => _dualPageSplit = !_dualPageSplit);
+                            }
                             if (val == 'flashcards') {
                               Navigator.push(
                                 context,
@@ -1197,6 +1362,39 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                             }
                           },
                           itemBuilder: (_) => [
+                            const PopupMenuItem(
+                              value: 'insert_image',
+                              child: ListTile(
+                                dense: true,
+                                leading: Icon(Icons.add_photo_alternate_outlined),
+                                title: Text('Insert Image'),
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'dock_pos',
+                              child: ListTile(
+                                dense: true,
+                                leading: Icon(_dockAtBottom
+                                    ? Icons.vertical_align_top_rounded
+                                    : Icons.vertical_align_bottom_rounded),
+                                title: Text(_dockAtBottom
+                                    ? 'Dock Toolbar at Top'
+                                    : 'Dock Toolbar at Bottom'),
+                              ),
+                            ),
+                            if (isTablet && _notebook.pages.length > 1)
+                              PopupMenuItem(
+                                value: 'dual_page',
+                                child: ListTile(
+                                  dense: true,
+                                  leading: Icon(_dualPageSplit
+                                      ? Icons.chrome_reader_mode_rounded
+                                      : Icons.chrome_reader_mode_outlined),
+                                  title: Text(_dualPageSplit
+                                      ? 'Close Dual-Page View'
+                                      : 'Dual-Page Split View'),
+                                ),
+                              ),
                             const PopupMenuItem(
                               value: 'add_page',
                               child: ListTile(
@@ -1262,7 +1460,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
 
             // 3. FLOATING COLLANOTE TOOL CAPSULE + CONTEXT POPOVERS
             Positioned(
-              top: 64 + _dockOffset.dy,
+              top: _dockAtBottom ? null : (64 + _dockOffset.dy),
+              bottom: _dockAtBottom ? 66 : null,
               left: 0,
               right: 0,
               child: Center(
@@ -1418,6 +1617,33 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                   mode: CanvasToolMode.sticker,
                                   icon: Icons.emoji_emotions_outlined,
                                   tooltip: 'Stickers',
+                                ),
+                                _toolButton(
+                                  mode: CanvasToolMode.stickyNote,
+                                  icon: Icons.sticky_note_2_outlined,
+                                  tooltip: 'Sticky Note',
+                                ),
+                                _toolButton(
+                                  mode: CanvasToolMode.laser,
+                                  icon: Icons.flare_rounded,
+                                  tooltip: 'Laser Pointer',
+                                ),
+                                Tooltip(
+                                  message: 'Insert Image',
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(16),
+                                    onTap: _insertImageFromDevice,
+                                    child: Container(
+                                      padding: const EdgeInsets.all(7),
+                                      child: Icon(
+                                        Icons.add_photo_alternate_outlined,
+                                        size: 18,
+                                        color: isDark
+                                            ? Colors.white70
+                                            : const Color(0xFF334155),
+                                      ),
+                                    ),
+                                  ),
                                 ),
                                 Tooltip(
                                   message: 'Ruler & Protractor',
@@ -1867,6 +2093,27 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                 Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
+                                    const Icon(Icons.layers_clear_rounded,
+                                        size: 15, color: Color(0xFF2563EB)),
+                                    const SizedBox(width: 5),
+                                    const Text(
+                                      'Erase Highlighter Only:',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Switch.adaptive(
+                                      value: _eraseHighlighterOnly,
+                                      onChanged: (v) => setState(
+                                          () => _eraseHighlighterOnly = v),
+                                    ),
+                                  ],
+                                ),
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
                                     const Icon(Icons.auto_fix_high_rounded,
                                         size: 16, color: Color(0xFF2563EB)),
                                     const SizedBox(width: 6),
@@ -2082,6 +2329,92 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
           ],
         ),
       ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDualPageReferencePane() {
+    final refIndex = _activePageIndex > 0 ? _activePageIndex - 1 : 1;
+    final refPage = _notebook.pages[refIndex];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 8, 6),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Reference: Page ${refIndex + 1}',
+                style: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: 'Close Dual-Page View',
+                onPressed: () => setState(() => _dualPageSplit = false),
+                icon: const Icon(Icons.close_rounded, size: 18),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.all(12),
+            children: [
+              if (refPage.textBlocks.isEmpty &&
+                  refPage.stickyNotes.isEmpty &&
+                  refPage.strokes.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(top: 32),
+                  child: Center(
+                    child: Text(
+                      'Reference page is blank',
+                      style: TextStyle(color: Colors.grey),
+                    ),
+                  ),
+                ),
+              for (final block in refPage.textBlocks)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Text(
+                    block.text,
+                    style: TextStyle(
+                      fontFamily: block.fontFamily,
+                      fontSize: 15,
+                    ),
+                  ),
+                ),
+              for (final sticky in refPage.stickyNotes)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: _colorFromHex(sticky.colorHex),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    sticky.text,
+                    style: const TextStyle(
+                      fontFamily: 'PatrickHand',
+                      fontSize: 15,
+                      color: Color(0xFF1E293B),
+                    ),
+                  ),
+                ),
+              if (refPage.strokes.isNotEmpty)
+                Text(
+                  '${refPage.strokes.length} handwritten stroke${refPage.strokes.length == 1 ? '' : 's'} on Page ${refIndex + 1}',
+                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
