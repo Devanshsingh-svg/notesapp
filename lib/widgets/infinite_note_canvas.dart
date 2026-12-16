@@ -1221,11 +1221,27 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
           (widget.toolMode == CanvasToolMode.pen ||
               widget.toolMode == CanvasToolMode.pencil ||
               widget.toolMode == CanvasToolMode.highlighter)) {
-        _pendingAutoConvertIds.add(stroke.id);
-        final delayMs =
-            HandwritingOcrService.instance.digitalInkReady.value ? 1100 : 1300;
-        _autoConvertTimer?.cancel();
-        _autoConvertTimer = Timer(Duration(milliseconds: delayMs), _runAutoConvert);
+        final isTinyTap =
+            stroke.points.length <= 2 && stroke.bounds.longestSide < 8.0;
+        if (!isTinyTap) {
+          _pendingAutoConvertIds.add(stroke.id);
+          final isStylus = event.kind == PointerDeviceKind.stylus ||
+              event.kind == PointerDeviceKind.invertedStylus;
+          final ready = HandwritingOcrService.instance.digitalInkReady.value;
+          final int delayMs;
+          if (!ready) {
+            delayMs = 1150;
+          } else if (isStylus) {
+            delayMs = 620;
+          } else if (stroke.bounds.width >= 90.0) {
+            delayMs = 720;
+          } else {
+            delayMs = 900;
+          }
+          _autoConvertTimer?.cancel();
+          _autoConvertTimer =
+              Timer(Duration(milliseconds: delayMs), _runAutoConvert);
+        }
       }
     }
   }

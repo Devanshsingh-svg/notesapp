@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import '../engine/stroke_smoother.dart';
 import '../engine/stroke_tessellator.dart';
 import '../models/notebook_models.dart';
+import 'english_word_lexicon.dart';
 import 'notebook_search_service.dart';
 
 class RecognizedHandwritingBlock {
@@ -433,13 +434,17 @@ class HandwritingOcrService {
 
     for (final c in nonEmpty) {
       // Only consider alternatives close in raw log-likelihood score.
-      if (c.score - topScore > 14.0) continue;
+      if (c.score - topScore > 18.0) continue;
       double adjusted = c.score;
       final t = c.text;
+      final cleanLower =
+          t.toLowerCase().replaceAll(RegExp(r'^[^\w]+|[^\w]+$'), '');
 
-      // Prefer clean alphabetic words over mixed symbol/digit noise.
-      if (RegExp(r"^[A-Za-z][A-Za-z'\-]*$").hasMatch(t)) {
-        adjusted -= 6.0;
+      // Prefer known English words over close-scoring non-word gibberish.
+      if (cleanLower.isNotEmpty && commonEnglishWords.contains(cleanLower)) {
+        adjusted -= 15.0;
+      } else if (RegExp(r"^[A-Za-z][A-Za-z'\-]*$").hasMatch(t)) {
+        adjusted -= 5.0;
       } else if (RegExp(r'^[^\w\s]+$').hasMatch(t)) {
         adjusted += 10.0;
       }

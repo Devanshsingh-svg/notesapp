@@ -38,5 +38,13 @@ void main() {
       );
       expect(chosen?.text, '10');
     });
+
+    test('prefers dictionary word over close-scoring non-word gibberish', () {
+      final chosen = HandwritingOcrService.selectBestCandidate([
+        (text: 'wpw', score: 95.0),
+        (text: 'wow', score: 103.0),
+      ]);
+      expect(chosen?.text, 'wow');
+    });
   });
 }
