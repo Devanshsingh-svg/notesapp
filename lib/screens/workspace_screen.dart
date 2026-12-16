@@ -1790,6 +1790,36 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                 ),
                               ),
                             ),
+                            if (_autoConvertToFont) ...[
+                              const SizedBox(width: 4),
+                              InkWell(
+                                borderRadius: BorderRadius.circular(12),
+                                onTap: () => setState(() =>
+                                    _showToolInspector = !_showToolInspector),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    gradient: const LinearGradient(
+                                      colors: [
+                                        Color(0xFF3B82F6),
+                                        Color(0xFF7C3AED),
+                                      ],
+                                    ),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Text(
+                                    _activeFontFamily,
+                                    style: TextStyle(
+                                      fontFamily: _activeFontFamily,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -2271,22 +2301,79 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                       for (final opt in _fontOptions)
                                         Padding(
                                           padding:
-                                              const EdgeInsets.only(right: 6),
-                                          child: ChoiceChip(
-                                            visualDensity:
-                                                VisualDensity.compact,
-                                            label: Text(
-                                              opt.$2,
-                                              style: TextStyle(
-                                                fontFamily: opt.$1,
-                                                fontSize: 13,
-                                              ),
-                                            ),
-                                            selected:
-                                                _activeFontFamily == opt.$1,
-                                            onSelected: (_) => setState(() {
+                                              const EdgeInsets.only(right: 8),
+                                          child: InkWell(
+                                            borderRadius:
+                                                BorderRadius.circular(14),
+                                            onTap: () => setState(() {
                                               _activeFontFamily = opt.$1;
                                             }),
+                                            child: AnimatedContainer(
+                                              duration: const Duration(
+                                                  milliseconds: 160),
+                                              curve: Curves.easeOutCubic,
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 11,
+                                                      vertical: 6),
+                                              decoration: BoxDecoration(
+                                                borderRadius:
+                                                    BorderRadius.circular(14),
+                                                color: _activeFontFamily ==
+                                                        opt.$1
+                                                    ? const Color(0xFF3B82F6)
+                                                        .withValues(
+                                                            alpha: isDark
+                                                                ? 0.24
+                                                                : 0.12)
+                                                    : (isDark
+                                                        ? Colors.white
+                                                            .withValues(
+                                                                alpha: 0.06)
+                                                        : Colors.black
+                                                            .withValues(
+                                                                alpha: 0.04)),
+                                                border: Border.all(
+                                                  color: _activeFontFamily ==
+                                                          opt.$1
+                                                      ? const Color(0xFF3B82F6)
+                                                      : Colors.transparent,
+                                                  width: 1.4,
+                                                ),
+                                              ),
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Text(
+                                                    'Aa',
+                                                    style: TextStyle(
+                                                      fontFamily: opt.$1,
+                                                      fontSize: 16,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color:
+                                                          _activeFontFamily ==
+                                                                  opt.$1
+                                                              ? const Color(
+                                                                  0xFF3B82F6)
+                                                              : fg,
+                                                    ),
+                                                  ),
+                                                  Text(
+                                                    opt.$2,
+                                                    style: TextStyle(
+                                                      fontSize: 10.5,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                      color: isDark
+                                                          ? Colors.white70
+                                                          : const Color(
+                                                              0xFF475569),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
                                           ),
                                         ),
                                     ],
@@ -2315,15 +2402,52 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      'Page ${_activePageIndex + 1} / ${_notebook.pages.length}',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 12.5,
-                        color: fg,
+                    if (_notebook.pages.length > 1)
+                      InkWell(
+                        onTap: _activePageIndex > 0
+                            ? () => setState(() => _activePageIndex--)
+                            : null,
+                        borderRadius: BorderRadius.circular(12),
+                        child: Padding(
+                          padding: const EdgeInsets.all(2),
+                          child: Icon(
+                            Icons.chevron_left_rounded,
+                            size: 18,
+                            color: _activePageIndex > 0
+                                ? fg
+                                : fg.withValues(alpha: 0.3),
+                          ),
+                        ),
+                      ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Text(
+                        'Page ${_activePageIndex + 1} / ${_notebook.pages.length}',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 12.5,
+                          color: fg,
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 6),
+                    if (_notebook.pages.length > 1)
+                      InkWell(
+                        onTap: _activePageIndex < _notebook.pages.length - 1
+                            ? () => setState(() => _activePageIndex++)
+                            : null,
+                        borderRadius: BorderRadius.circular(12),
+                        child: Padding(
+                          padding: const EdgeInsets.all(2),
+                          child: Icon(
+                            Icons.chevron_right_rounded,
+                            size: 18,
+                            color: _activePageIndex < _notebook.pages.length - 1
+                                ? fg
+                                : fg.withValues(alpha: 0.3),
+                          ),
+                        ),
+                      ),
+                    const SizedBox(width: 4),
                     InkWell(
                       onTap: _addPage,
                       borderRadius: BorderRadius.circular(12),

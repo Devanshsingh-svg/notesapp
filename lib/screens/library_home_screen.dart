@@ -799,35 +799,33 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               children: [
-                FilterChip(
-                  avatar: Icon(
-                    _favoritesOnly
-                        ? Icons.star_rounded
-                        : Icons.star_border_rounded,
-                    size: 16,
-                    color: _favoritesOnly ? const Color(0xFFF59E0B) : null,
-                  ),
-                  label: const Text('Favorites'),
+                _modernFilterPill(
+                  label: 'Favorites',
+                  icon: _favoritesOnly
+                      ? Icons.star_rounded
+                      : Icons.star_border_rounded,
+                  iconColor: _favoritesOnly ? const Color(0xFFF59E0B) : null,
                   selected: _favoritesOnly,
-                  onSelected: (v) => setState(() => _favoritesOnly = v),
+                  onTap: () =>
+                      setState(() => _favoritesOnly = !_favoritesOnly),
                 ),
                 const SizedBox(width: 8),
-                ChoiceChip(
-                  label: const Text('Recent'),
+                _modernFilterPill(
+                  label: 'Recent',
                   selected: _sortMode == 'recent',
-                  onSelected: (_) => setState(() => _sortMode = 'recent'),
+                  onTap: () => setState(() => _sortMode = 'recent'),
                 ),
                 const SizedBox(width: 6),
-                ChoiceChip(
-                  label: const Text('Title A–Z'),
+                _modernFilterPill(
+                  label: 'Title A–Z',
                   selected: _sortMode == 'title',
-                  onSelected: (_) => setState(() => _sortMode = 'title'),
+                  onTap: () => setState(() => _sortMode = 'title'),
                 ),
                 const SizedBox(width: 6),
-                ChoiceChip(
-                  label: const Text('Most Pages'),
+                _modernFilterPill(
+                  label: 'Most Pages',
                   selected: _sortMode == 'pages',
-                  onSelected: (_) => setState(() => _sortMode = 'pages'),
+                  onTap: () => setState(() => _sortMode = 'pages'),
                 ),
               ],
             ),
@@ -1287,6 +1285,9 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
             child: SearchBar(
               hintText: 'Search notes, folders, PDFs...',
               leading: const Icon(Icons.search_rounded, size: 20),
+              shape: WidgetStatePropertyAll(
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              ),
               backgroundColor: WidgetStatePropertyAll(
                 isDark ? const Color(0xFF1A202C) : Colors.white,
               ),
@@ -1294,7 +1295,7 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                 BorderSide(
                   color: isDark
                       ? Colors.white.withValues(alpha: 0.08)
-                      : Colors.black.withValues(alpha: 0.06),
+                      : Colors.black.withValues(alpha: 0.05),
                 ),
               ),
               elevation: const WidgetStatePropertyAll(0),
@@ -1438,6 +1439,66 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _modernFilterPill({
+    required String label,
+    IconData? icon,
+    Color? iconColor,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return InkWell(
+      borderRadius: BorderRadius.circular(20),
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          color: selected
+              ? const Color(0xFF3B82F6).withValues(alpha: isDark ? 0.22 : 0.12)
+              : (isDark ? const Color(0xFF1A202C) : Colors.white),
+          border: Border.all(
+            color: selected
+                ? const Color(0xFF3B82F6).withValues(alpha: 0.55)
+                : (isDark
+                    ? Colors.white.withValues(alpha: 0.08)
+                    : Colors.black.withValues(alpha: 0.06)),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(
+                icon,
+                size: 15,
+                color: iconColor ??
+                    (selected
+                        ? const Color(0xFF3B82F6)
+                        : (isDark ? Colors.white70 : const Color(0xFF475569))),
+              ),
+              const SizedBox(width: 5),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected
+                    ? (isDark
+                        ? const Color(0xFF93C5FD)
+                        : const Color(0xFF1D4ED8))
+                    : (isDark ? Colors.white70 : const Color(0xFF334155)),
+              ),
+            ),
+          ],
         ),
       ),
     );
