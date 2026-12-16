@@ -1131,34 +1131,41 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
               child: Row(
                 children: [
                   Expanded(
-                    child: InfiniteNoteCanvas(
-                      key: _canvasKey,
-                      page: page,
-                      toolMode: _toolMode,
-                      shapeType: _shapeType,
-                      brushStyle: _brushStyle,
-                      selectedColorHex: _activeColorHex,
-                      lineWidth: _activeLineWidth,
-                      inputMode: _inputMode,
-                      simulatedTiltDegrees: _simulatedTiltDegrees,
-                      autoConvertToFont: _autoConvertToFont,
-                      beautifyHandwriting: _beautifyHandwriting,
-                      eraseHighlighterOnly: _eraseHighlighterOnly,
-                      activeFontFamily: _activeFontFamily,
-                      selectedSticker: _selectedSticker,
-                      showRuler: _showRuler,
-                      karaokeSyncMode: _karaokeSyncMode,
-                      activeAudioOffsetProvider: _currentAudioOffsetMs,
-                      onStrokeAudioSeek: (ms) => _playRecording(seekMs: ms),
-                      onSelectionChanged: (hasSel) =>
-                          setState(() => _hasLassoSelection = hasSel),
-                      onTextBoxRequested: _openTextBoxDialog,
-                      onStickyNoteRequested: _openStickyNoteDialog,
-                      onHistoryChanged: () {
-                        setState(() {});
-                        _saveNotebook();
+                    child: Listener(
+                      onPointerDown: (_) {
+                        if (_showToolInspector) {
+                          setState(() => _showToolInspector = false);
+                        }
                       },
-                      onZoomChanged: (z) => setState(() {}),
+                      child: InfiniteNoteCanvas(
+                        key: _canvasKey,
+                        page: page,
+                        toolMode: _toolMode,
+                        shapeType: _shapeType,
+                        brushStyle: _brushStyle,
+                        selectedColorHex: _activeColorHex,
+                        lineWidth: _activeLineWidth,
+                        inputMode: _inputMode,
+                        simulatedTiltDegrees: _simulatedTiltDegrees,
+                        autoConvertToFont: _autoConvertToFont,
+                        beautifyHandwriting: _beautifyHandwriting,
+                        eraseHighlighterOnly: _eraseHighlighterOnly,
+                        activeFontFamily: _activeFontFamily,
+                        selectedSticker: _selectedSticker,
+                        showRuler: _showRuler,
+                        karaokeSyncMode: _karaokeSyncMode,
+                        activeAudioOffsetProvider: _currentAudioOffsetMs,
+                        onStrokeAudioSeek: (ms) => _playRecording(seekMs: ms),
+                        onSelectionChanged: (hasSel) =>
+                            setState(() => _hasLassoSelection = hasSel),
+                        onTextBoxRequested: _openTextBoxDialog,
+                        onStickyNoteRequested: _openStickyNoteDialog,
+                        onHistoryChanged: () {
+                          setState(() {});
+                          _saveNotebook();
+                        },
+                        onZoomChanged: (z) => setState(() {}),
+                      ),
                     ),
                   ),
                   if (_dualPageSplit &&
@@ -2044,6 +2051,18 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                           ),
                                         ),
                                       ),
+                                    const SizedBox(width: 6),
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(
+                                          minWidth: 26, minHeight: 26),
+                                      tooltip: 'Close Inspector',
+                                      onPressed: () => setState(
+                                          () => _showToolInspector = false),
+                                      icon: const Icon(Icons.close_rounded,
+                                          size: 18),
+                                    ),
                                   ],
                                 ),
                                 const SizedBox(height: 8),
