@@ -122,12 +122,31 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
     if (loaded == null || !mounted) return;
     await Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (_) => NotebookWorkspaceScreen(
+      PageRouteBuilder(
+        transitionDuration: const Duration(milliseconds: 240),
+        reverseTransitionDuration: const Duration(milliseconds: 200),
+        pageBuilder: (_, __, ___) => NotebookWorkspaceScreen(
           notebook: loaded,
           settings: widget.settings,
           onNotebookUpdated: _refreshLibrary,
         ),
+        transitionsBuilder: (_, animation, __, child) {
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          );
+          return FadeTransition(
+            opacity: curved,
+            child: SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0.03, 0),
+                end: Offset.zero,
+              ).animate(curved),
+              child: child,
+            ),
+          );
+        },
       ),
     );
     _refreshLibrary();

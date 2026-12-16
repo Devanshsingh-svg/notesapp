@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -1059,35 +1058,33 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
   Widget _glassPill({required Widget child, EdgeInsetsGeometry? padding}) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
+      padding: padding ?? const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(24),
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: isDark
+              ? const [Color(0xEB1E2534), Color(0xE0141923)]
+              : [
+                  Colors.white.withValues(alpha: 0.96),
+                  const Color(0xFFF8FAFC).withValues(alpha: 0.90),
+                ],
+        ),
         border: Border.all(
           color: isDark
               ? Colors.white.withValues(alpha: 0.14)
-              : Colors.white.withValues(alpha: 0.85),
+              : Colors.white.withValues(alpha: 0.90),
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.34 : 0.09),
-            blurRadius: 18,
-            offset: const Offset(0, 6),
+            color: Colors.black.withValues(alpha: isDark ? 0.30 : 0.08),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
           ),
         ],
       ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(24),
-        child: BackdropFilter(
-          filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-          child: Container(
-            padding: padding ??
-                const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            color: isDark
-                ? const Color(0xBD161B26)
-                : Colors.white.withValues(alpha: 0.78),
-            child: child,
-          ),
-        ),
-      ),
+      child: child,
     );
   }
 
@@ -1131,40 +1128,42 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
               child: Row(
                 children: [
                   Expanded(
-                    child: Listener(
-                      onPointerDown: (_) {
-                        if (_showToolInspector) {
-                          setState(() => _showToolInspector = false);
-                        }
-                      },
-                      child: InfiniteNoteCanvas(
-                        key: _canvasKey,
-                        page: page,
-                        toolMode: _toolMode,
-                        shapeType: _shapeType,
-                        brushStyle: _brushStyle,
-                        selectedColorHex: _activeColorHex,
-                        lineWidth: _activeLineWidth,
-                        inputMode: _inputMode,
-                        simulatedTiltDegrees: _simulatedTiltDegrees,
-                        autoConvertToFont: _autoConvertToFont,
-                        beautifyHandwriting: _beautifyHandwriting,
-                        eraseHighlighterOnly: _eraseHighlighterOnly,
-                        activeFontFamily: _activeFontFamily,
-                        selectedSticker: _selectedSticker,
-                        showRuler: _showRuler,
-                        karaokeSyncMode: _karaokeSyncMode,
-                        activeAudioOffsetProvider: _currentAudioOffsetMs,
-                        onStrokeAudioSeek: (ms) => _playRecording(seekMs: ms),
-                        onSelectionChanged: (hasSel) =>
-                            setState(() => _hasLassoSelection = hasSel),
-                        onTextBoxRequested: _openTextBoxDialog,
-                        onStickyNoteRequested: _openStickyNoteDialog,
-                        onHistoryChanged: () {
-                          setState(() {});
-                          _saveNotebook();
+                    child: RepaintBoundary(
+                      child: Listener(
+                        onPointerDown: (_) {
+                          if (_showToolInspector) {
+                            setState(() => _showToolInspector = false);
+                          }
                         },
-                        onZoomChanged: (z) => setState(() {}),
+                        child: InfiniteNoteCanvas(
+                          key: _canvasKey,
+                          page: page,
+                          toolMode: _toolMode,
+                          shapeType: _shapeType,
+                          brushStyle: _brushStyle,
+                          selectedColorHex: _activeColorHex,
+                          lineWidth: _activeLineWidth,
+                          inputMode: _inputMode,
+                          simulatedTiltDegrees: _simulatedTiltDegrees,
+                          autoConvertToFont: _autoConvertToFont,
+                          beautifyHandwriting: _beautifyHandwriting,
+                          eraseHighlighterOnly: _eraseHighlighterOnly,
+                          activeFontFamily: _activeFontFamily,
+                          selectedSticker: _selectedSticker,
+                          showRuler: _showRuler,
+                          karaokeSyncMode: _karaokeSyncMode,
+                          activeAudioOffsetProvider: _currentAudioOffsetMs,
+                          onStrokeAudioSeek: (ms) => _playRecording(seekMs: ms),
+                          onSelectionChanged: (hasSel) =>
+                              setState(() => _hasLassoSelection = hasSel),
+                          onTextBoxRequested: _openTextBoxDialog,
+                          onStickyNoteRequested: _openStickyNoteDialog,
+                          onHistoryChanged: () {
+                            setState(() {});
+                            _saveNotebook();
+                          },
+                          onZoomChanged: (z) => setState(() {}),
+                        ),
                       ),
                     ),
                   ),
@@ -2020,14 +2019,24 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                         ),
 
                       // Expandable Tool Inspector (Extra Colors + Brush + Tilt + Auto-Font)
-                      if (_showToolInspector)
-                        Padding(
-                          padding: const EdgeInsets.only(
-                              top: 6, left: 12, right: 12),
-                          child: _glassPill(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 14, vertical: 10),
-                            child: Column(
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 220),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
+                        transitionBuilder: (child, anim) => SizeTransition(
+                          sizeFactor: anim,
+                          axisAlignment: -1.0,
+                          child: FadeTransition(opacity: anim, child: child),
+                        ),
+                        child: _showToolInspector
+                            ? Padding(
+                                key: const ValueKey('inspector_open'),
+                                padding: const EdgeInsets.only(
+                                    top: 6, left: 12, right: 12),
+                                child: _glassPill(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 14, vertical: 10),
+                                  child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Row(
@@ -2286,7 +2295,11 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                               ],
                             ),
                           ),
-                        ),
+                        )
+                            : const SizedBox.shrink(
+                                key: ValueKey('inspector_closed'),
+                              ),
+                      ),
                     ],
                   ),
                 ),
