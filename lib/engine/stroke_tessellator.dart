@@ -3,16 +3,38 @@ import 'dart:typed_data';
 import 'dart:ui';
 
 import '../models/notebook_models.dart';
+import '../theme/inkwell_theme.dart';
 import 'stroke_smoother.dart';
 
 class StrokeTessellator {
+  static Path? buildFilledPath(Stroke stroke) {
+    if (!stroke.isFilled || stroke.points.length < 3) return null;
+    final path = Path()..moveTo(stroke.points.first.x, stroke.points.first.y);
+    for (int i = 1; i < stroke.points.length; i++) {
+      path.lineTo(stroke.points[i].x, stroke.points[i].y);
+    }
+    path.close();
+    return path;
+  }
+
+  static Color parseStrokeColor(Stroke stroke) {
+    final lowerTool = stroke.toolType.toLowerCase();
+    final isHighlighter = lowerTool.contains('highlighter');
+    final preset = PenPresetConfig.byId(lowerTool);
+    final baseOpacity = isHighlighter
+        ? (stroke.opacity < 0.99 ? stroke.opacity * 0.42 : 0.35)
+        : (stroke.opacity * (lowerTool.contains('highlighter') ? 0.35 : (preset.id == lowerTool ? preset.opacity : 1.0))).clamp(0.05, 1.0);
+    return _parseHexColor(stroke.colorHex, alphaOverride: baseOpacity);
+  }
+
   static Vertices? tessellateBatch(List<Stroke> strokes) {
-    if (strokes.isEmpty) return null;
+    final outlineStrokes = strokes.where((s) => !s.isFilled).toList();
+    if (outlineStrokes.isEmpty) return null;
 
     final positions = <double>[];
     final colors = <int>[];
 
-    for (final stroke in strokes) {
+    for (final stroke in outlineStrokes) {
       final single = _tessellateRaw(stroke);
       if (single == null || single.positions.isEmpty) continue;
 
@@ -43,6 +65,7 @@ class StrokeTessellator {
   }
 
   static Vertices? tessellateSingle(Stroke stroke) {
+    if (stroke.isFilled) return null;
     final raw = _tessellateRaw(stroke);
     if (raw == null || raw.positions.isEmpty) return null;
 
@@ -54,29 +77,41 @@ class StrokeTessellator {
   }
 
   static _RawStrip? _tessellateRaw(Stroke stroke) {
-    final points = StrokeSmoother.smooth(stroke.points, targetSegmentLength: 3.0);
+    final lowerTool = stroke.toolType.toLowerCase();
+    final isHighlighter = lowerTool.contains('highlighter');
+    final isFlatHighlighter = lowerTool == 'highlighter_flat';
+    final preset = PenPresetConfig.byId(lowerTool);
+    final isKnownPreset = PenPresetConfig.all.any((p) => p.id == lowerTool);
+    final pressureCurve = isKnownPreset ? preset.pressureCurve : 0.75;
+    final tiltScale = isKnownPreset ? preset.tiltResponse : 0.85;
+    final taperStrength = isKnownPreset ? preset.taper : 0.35;
+    final smoothingWeight = isKnownPreset ? preset.smoothing : 0.35;
+
+    final points = StrokeSmoother.smooth(
+      stroke.points,
+      targetSegmentLength: 3.0,
+      stabilizer: isHighlighter ? 0.45 : smoothingWeight * 0.5,
+    );
     if (points.isEmpty) return null;
 
     final baseRadius = stroke.lineWidth * 0.5;
-    final isHighlighter = stroke.toolType.toLowerCase() == 'highlighter';
-    final supportsTilt = !isHighlighter;
-    final baseColor = _parseHexColor(
-      stroke.colorHex,
-      alphaOverride: isHighlighter ? 0.35 : 1.0,
-    );
+    final supportsTilt = !isHighlighter && tiltScale > 0.02;
+    final baseColor = parseStrokeColor(stroke);
 
     final pos = <double>[];
     final cols = <int>[];
 
     if (points.length == 1) {
       final p = points.first;
-      final tilt = supportsTilt ? _normalizedTilt(p.altitude) : 0.0;
+      final tilt = supportsTilt ? _normalizedTilt(p.altitude) * tiltScale : 0.0;
       final r = _effectiveRadius(
         base: baseRadius,
         pressure: p.pressure,
+        pressureCurve: pressureCurve,
         tilt: tilt,
         alignment: 1.0,
         isHighlighter: isHighlighter,
+        taperScale: 1.0,
       );
       final argb = _shadedColor(baseColor, tilt).toARGB32();
       const segments = 10;
@@ -97,37 +132,43 @@ class StrokeTessellator {
       0.0,
     );
     final n0 = Offset(-t0.dy, t0.dx);
-    final tilt0 = supportsTilt ? _normalizedTilt(points[0].altitude) : 0.0;
+    final tilt0 =
+        supportsTilt ? _normalizedTilt(points[0].altitude) * tiltScale : 0.0;
     final align0 = _azimuthAlignment(n0, points[0].azimuth);
     final r0 = _effectiveRadius(
       base: baseRadius,
       pressure: points[0].pressure,
+      pressureCurve: pressureCurve,
       tilt: tilt0,
       alignment: align0,
       isHighlighter: isHighlighter,
+      taperScale: taperStrength > 0 ? (1.0 - 0.52 * taperStrength) : 1.0,
     );
     final argb0 = _shadedColor(baseColor, tilt0).toARGB32();
 
-    const capSteps = 5;
-    final baseStartAngle = math.atan2(n0.dy, n0.dx);
-    for (int k = 0; k <= capSteps; k++) {
-      final theta = baseStartAngle + (k / capSteps) * math.pi;
-      pos.addAll([
-        points[0].x + math.cos(theta) * r0,
-        points[0].y + math.sin(theta) * r0,
-      ]);
-      cols.add(argb0);
-      pos.addAll([points[0].x, points[0].y]);
-      cols.add(argb0);
+    if (!isFlatHighlighter) {
+      const capSteps = 5;
+      final baseStartAngle = math.atan2(n0.dy, n0.dx);
+      for (int k = 0; k <= capSteps; k++) {
+        final theta = baseStartAngle + (k / capSteps) * math.pi;
+        pos.addAll([
+          points[0].x + math.cos(theta) * r0,
+          points[0].y + math.sin(theta) * r0,
+        ]);
+        cols.add(argb0);
+        pos.addAll([points[0].x, points[0].y]);
+        cols.add(argb0);
+      }
     }
 
-    for (int i = 0; i < points.length; i++) {
+    final nPts = points.length;
+    for (int i = 0; i < nPts; i++) {
       Offset normal;
       double miterScale = 1.0;
 
       if (i == 0) {
         normal = n0;
-      } else if (i == points.length - 1) {
+      } else if (i == nPts - 1) {
         final tEnd = _safeNormalize(
           points[i].x - points[i - 1].x,
           points[i].y - points[i - 1].y,
@@ -164,16 +205,48 @@ class StrokeTessellator {
         miterScale = 1.0 / dot;
       }
 
-      final tilt = supportsTilt ? _normalizedTilt(points[i].altitude) : 0.0;
+      // Apply subtle nib-angle modulation for Fountain / Calligraphy / Dip pens.
+      double nibFactor = 1.0;
+      if (isKnownPreset && preset.texture == PenTextureKind.fountainNib) {
+        const nibAngle = math.pi / 4.0;
+        final nibAlignment =
+            (normal.dx * math.cos(nibAngle) + normal.dy * math.sin(nibAngle))
+                .abs();
+        nibFactor = 0.55 + 0.68 * nibAlignment;
+      }
+
+      // Compute head/tail taper if preset specifies taper.
+      final progress = i / math.max(nPts - 1, 1);
+      double taperFactor = 1.0;
+      if (taperStrength > 0.05 && !isHighlighter && nPts > 6) {
+        if (progress < 0.1) {
+          taperFactor =
+              1.0 - taperStrength * 0.55 * (1.0 - (progress / 0.1));
+        } else if (progress > 0.88) {
+          taperFactor =
+              1.0 - taperStrength * 0.62 * ((progress - 0.88) / 0.12);
+        }
+      }
+
+      final tilt = supportsTilt
+          ? _normalizedTilt(points[i].altitude) * tiltScale
+          : 0.0;
       final alignment = _azimuthAlignment(normal, points[i].azimuth);
       final r = _effectiveRadius(
-        base: baseRadius,
-        pressure: points[i].pressure,
-        tilt: tilt,
-        alignment: alignment,
-        isHighlighter: isHighlighter,
-      );
-      final argb = _shadedColor(baseColor, tilt).toARGB32();
+            base: baseRadius,
+            pressure: points[i].pressure,
+            pressureCurve: pressureCurve,
+            tilt: tilt,
+            alignment: alignment,
+            isHighlighter: isHighlighter,
+            taperScale: taperFactor,
+          ) *
+          nibFactor;
+      final textureAlpha = _textureAlphaFactor(preset.texture, i);
+      final argb = _shadedColor(
+        baseColor.withValues(alpha: (baseColor.a * textureAlpha).clamp(0.08, 1.0)),
+        tilt,
+      ).toARGB32();
 
       final offset = normal * (r * miterScale);
       pos.addAll([
@@ -193,30 +266,56 @@ class StrokeTessellator {
       0.0,
     );
     final nEnd = Offset(-tEnd.dy, tEnd.dx);
-    final tiltEnd = supportsTilt ? _normalizedTilt(points[last].altitude) : 0.0;
+    final tiltEnd = supportsTilt
+        ? _normalizedTilt(points[last].altitude) * tiltScale
+        : 0.0;
     final alignEnd = _azimuthAlignment(nEnd, points[last].azimuth);
     final rEnd = _effectiveRadius(
       base: baseRadius,
       pressure: points[last].pressure,
+      pressureCurve: pressureCurve,
       tilt: tiltEnd,
       alignment: alignEnd,
       isHighlighter: isHighlighter,
+      taperScale: taperStrength > 0 ? (1.0 - 0.62 * taperStrength) : 1.0,
     );
     final argbEnd = _shadedColor(baseColor, tiltEnd).toARGB32();
 
-    final baseEndAngle = math.atan2(-nEnd.dy, -nEnd.dx);
-    for (int k = 0; k <= capSteps; k++) {
-      final theta = baseEndAngle + (k / capSteps) * math.pi;
-      pos.addAll([
-        points[last].x + math.cos(theta) * rEnd,
-        points[last].y + math.sin(theta) * rEnd,
-      ]);
-      cols.add(argbEnd);
-      pos.addAll([points[last].x, points[last].y]);
-      cols.add(argbEnd);
+    if (!isFlatHighlighter) {
+      const capSteps = 5;
+      final baseEndAngle = math.atan2(-nEnd.dy, -nEnd.dx);
+      for (int k = 0; k <= capSteps; k++) {
+        final theta = baseEndAngle + (k / capSteps) * math.pi;
+        pos.addAll([
+          points[last].x + math.cos(theta) * rEnd,
+          points[last].y + math.sin(theta) * rEnd,
+        ]);
+        cols.add(argbEnd);
+        pos.addAll([points[last].x, points[last].y]);
+        cols.add(argbEnd);
+      }
     }
 
     return _RawStrip(pos, cols);
+  }
+
+  static double _textureAlphaFactor(PenTextureKind texture, int index) {
+    switch (texture) {
+      case PenTextureKind.chalkGrain:
+        return 0.72 + 0.28 * (((index * 37) % 10) / 10.0);
+      case PenTextureKind.crayonWax:
+        return 0.78 + 0.22 * (((index * 19) % 7) / 7.0);
+      case PenTextureKind.dryBrush:
+        return 0.86 + 0.14 * (((index * 13) % 5) / 5.0);
+      case PenTextureKind.sketchLine:
+        return 0.80 + 0.20 * (((index * 23) % 6) / 6.0);
+      case PenTextureKind.watercolorWash:
+      case PenTextureKind.inkWash:
+      case PenTextureKind.graphite:
+      case PenTextureKind.fountainNib:
+      case PenTextureKind.smooth:
+        return 1.0;
+    }
   }
 
   static double _normalizedTilt(double altitude) {
@@ -235,16 +334,20 @@ class StrokeTessellator {
   static double _effectiveRadius({
     required double base,
     required double pressure,
+    required double pressureCurve,
     required double tilt,
     required double alignment,
     required bool isHighlighter,
+    required double taperScale,
   }) {
     if (isHighlighter) return base;
     final clampedPressure = pressure.clamp(0.1, 2.5);
-    final pressureFactor = 0.35 + 0.65 * math.pow(clampedPressure, 0.75);
+    final flatFloor = 1.0 - pressureCurve * 0.65;
+    final pressureFactor =
+        flatFloor + (pressureCurve * 0.65) * math.pow(clampedPressure, 0.75);
     final tiltCurve = tilt * tilt;
     final tiltExpansion = 1.0 + tiltCurve * (0.4 + 3.0 * alignment);
-    return math.max(base * pressureFactor * tiltExpansion, 0.5);
+    return math.max(base * pressureFactor * tiltExpansion * taperScale, 0.45);
   }
 
   static Color _shadedColor(Color base, double tilt) {

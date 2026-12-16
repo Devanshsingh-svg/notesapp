@@ -6,27 +6,34 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../engine/input_controller.dart';
-import '../l10n/app_strings.dart';
 import '../models/notebook_models.dart';
 import '../persistence/notebook_repository.dart';
-import '../services/cnote_package_service.dart';
 import '../services/handwriting_ocr_service.dart';
 import '../services/native_media_service.dart';
 import '../services/notebook_search_service.dart';
+import '../theme/inkwell_theme.dart';
 import '../widgets/infinite_note_canvas.dart';
+import '../widgets/inkwell_paper_picker.dart';
+import '../widgets/inkwell_workspace_popovers.dart';
 import '../widgets/page_navigator_drawer.dart';
 import 'flashcards_screen.dart';
+
+enum _DockEdge { top, bottom, left, right }
+
+enum _ActivePopover { none, pen, highlighter, eraser, shape, sticker }
 
 class NotebookWorkspaceScreen extends StatefulWidget {
   final Notebook notebook;
   final AppSettings settings;
   final VoidCallback? onNotebookUpdated;
+  final ValueChanged<AppSettings>? onSettingsChanged;
 
   const NotebookWorkspaceScreen({
     super.key,
     required this.notebook,
     required this.settings,
     this.onNotebookUpdated,
+    this.onSettingsChanged,
   });
 
   @override
@@ -43,25 +50,24 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
   int _activePageIndex = 0;
 
   CanvasToolMode _toolMode = CanvasToolMode.pen;
+  CanvasToolMode _lastDrawMode = CanvasToolMode.pen;
   CanvasShapeType _shapeType = CanvasShapeType.rectangle;
-  PenBrushStyle _brushStyle = PenBrushStyle.standard;
+  final PenBrushStyle _brushStyle = PenBrushStyle.standard;
 
-  final List<String> _quickColors = ['#111827', '#2563EB', '#DC2626'];
-  final List<String> _extraColors = [
-    '#16A34A',
-    '#D97706',
-    '#7C3AED',
-    '#DB2777',
-    '#0891B2',
-    '#FACC15',
-  ];
-  int _selectedColorSlot = 0;
+  String _activePenId = 'gel';
+  String _activeColorHex = '#222222';
+  double _lineWidth = 3.0;
+  double _strokeOpacity = 1.0;
+  late double _stabilizerStrength;
+  double _eraserSize = 18.0;
+  bool _eraserPencilOnly = false;
+  bool _flatHighlighter = false;
+  bool _highlighterStraightLine = true;
+  bool _snapFreehandToShape = true;
+  bool _shapeFilled = false;
 
-  final List<double> _strokePresets = [2.2, 4.0, 7.5];
-  int _selectedWidthSlot = 1;
-
-  DrawingInputMode _inputMode = DrawingInputMode.universalStylus;
-  double _simulatedTiltDegrees = 90.0;
+  late DrawingInputMode _inputMode;
+  final double _simulatedTiltDegrees = 90.0;
   bool _isRunningOcr = false;
 
   static const List<(String, String)> _fontOptions = [
@@ -75,8 +81,6 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
   bool _autoConvertToFont = false;
   bool _beautifyHandwriting = false;
   bool _eraseHighlighterOnly = false;
-  bool _dockAtBottom = false;
-  bool _dualPageSplit = false;
   String _activeFontFamily = 'Caveat';
 
   static const List<String> _stickerOptions = [
@@ -90,11 +94,19 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     '📅',
     '🎯',
     '📚',
+    '➡',
+    '🏷️',
   ];
   String _selectedSticker = '⭐';
+  final List<String> _recentStickers = ['⭐', '✅', '📌'];
 
   bool _showRuler = false;
   bool _hasLassoSelection = false;
+  bool _focusMode = false;
+  bool _toolbarCollapsed = false;
+  bool _rightPanelOpen = false;
+  _DockEdge _dockEdge = _DockEdge.bottom;
+  _ActivePopover _activePopover = _ActivePopover.none;
 
   // Audio recording & Karaoke playback
   bool _isRecordingAudio = false;
@@ -108,9 +120,6 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
   int _audioPositionMs = 0;
   int _audioDurationMs = 0;
 
-  Offset _dockOffset = Offset.zero;
-  bool _showToolInspector = false;
-
   bool _isSaving = false;
   bool _saveQueued = false;
 
@@ -118,6 +127,13 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
   void initState() {
     super.initState();
     _notebook = widget.notebook;
+    _stabilizerStrength = widget.settings.stabilizerStrength;
+    _inputMode = widget.settings.pencilOnlyMode
+        ? DrawingInputMode.activeStylusOnly
+        : DrawingInputMode.universalStylus;
+    _dockEdge =
+        widget.settings.leftHanded ? _DockEdge.right : _DockEdge.bottom;
+
     if (_notebook.pages.isEmpty) {
       _notebook.pages.add(NotePage(
         id: 'page_${DateTime.now().microsecondsSinceEpoch}',
@@ -125,6 +141,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
         paperConfig: PaperConfig(
           style: widget.settings.quickNotePaperStyle,
           spacing: 28.0,
+          lineColorHex: '#D7CFC2',
           backgroundColorHex: widget.settings.quickNoteBgHex,
         ),
         strokes: [],
@@ -143,16 +160,16 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     super.dispose();
   }
 
-  AppStrings get _s => AppStrings(widget.settings.languageCode);
   NotePage get _activePage => _notebook.pages[_activePageIndex];
-  String get _activeColorHex => _quickColors[_selectedColorSlot];
-  double get _activeLineWidth => _strokePresets[_selectedWidthSlot];
+  bool get _modalDialogOpen =>
+      ModalRoute.of(context)?.isCurrent == false;
 
   Future<void> _saveNotebook() async {
     if (_isSaving) {
       _saveQueued = true;
       return;
     }
+    if (mounted) setState(() {});
     _isSaving = true;
     try {
       do {
@@ -164,7 +181,46 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
       } while (_saveQueued && mounted);
     } finally {
       _isSaving = false;
+      if (mounted) setState(() {});
     }
+  }
+
+  void _updateColorSelection(String hex) {
+    setState(() {
+      _activeColorHex = hex;
+      widget.settings.recentColorHexes.remove(hex);
+      widget.settings.recentColorHexes.insert(0, hex);
+      if (widget.settings.recentColorHexes.length > 8) {
+        widget.settings.recentColorHexes.removeLast();
+      }
+    });
+    widget.onSettingsChanged?.call(widget.settings);
+  }
+
+  void _selectPenPreset(PenPresetConfig preset) {
+    setState(() {
+      _activePenId = preset.id;
+      _lineWidth = preset.baseWidth;
+      _strokeOpacity = preset.opacity;
+      _stabilizerStrength = preset.smoothing;
+      _toolMode = preset.usesGraphiteEngine
+          ? CanvasToolMode.pencil
+          : CanvasToolMode.pen;
+      _lastDrawMode = _toolMode;
+    });
+  }
+
+  void _toggleFavoritePen(String penId) {
+    setState(() {
+      final favs = widget.settings.favoritePenIds;
+      if (favs.contains(penId)) {
+        favs.remove(penId);
+      } else {
+        favs.insert(0, penId);
+        if (favs.length > 3) favs.removeLast();
+      }
+    });
+    widget.onSettingsChanged?.call(widget.settings);
   }
 
   void _renameNotebookDialog() {
@@ -202,47 +258,101 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     );
   }
 
-  Future<void> _addPage() async {
-    final newIdx = _notebook.pages.length;
-    setState(() {
-      _notebook.pages.add(
-        NotePage(
-          id: 'page_${DateTime.now().microsecondsSinceEpoch}',
-          pageIndex: newIdx,
-          paperConfig: _activePage.paperConfig.copyWith(),
-          strokes: [],
+  Future<void> _jumpToPageDialog() async {
+    final ctrl = TextEditingController(text: '${_activePageIndex + 1}');
+    final target = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Jump to Page (1–${_notebook.pages.length})'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            labelText: 'Page number',
+            border: OutlineInputBorder(),
+          ),
+          onSubmitted: (v) => Navigator.pop(ctx, int.tryParse(v.trim())),
         ),
-      );
-      _activePageIndex = newIdx;
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, int.tryParse(ctrl.text.trim())),
+            child: const Text('Go'),
+          ),
+        ],
+      ),
+    );
+    if (target != null && target >= 1 && target <= _notebook.pages.length) {
+      setState(() => _activePageIndex = target - 1);
+    }
+  }
+
+  Future<void> _addPage({int? insertAt}) async {
+    final idx = insertAt ?? _notebook.pages.length;
+    final page = NotePage(
+      id: 'page_${DateTime.now().microsecondsSinceEpoch}',
+      pageIndex: idx,
+      paperConfig: _activePage.paperConfig.copyWith(),
+      strokes: [],
+    );
+    setState(() {
+      _notebook.pages.insert(idx, page);
+      for (int i = 0; i < _notebook.pages.length; i++) {
+        _notebook.pages[i].pageIndex = i;
+      }
+      _activePageIndex = idx;
+    });
+    await _saveNotebook();
+  }
+
+  Future<void> _reorderPages(int oldIndex, int newIndex) async {
+    setState(() {
+      var target = newIndex;
+      if (oldIndex < target) target -= 1;
+      final moved = _notebook.pages.removeAt(oldIndex);
+      _notebook.pages.insert(target, moved);
+      for (int i = 0; i < _notebook.pages.length; i++) {
+        _notebook.pages[i].pageIndex = i;
+      }
+      _activePageIndex = target;
     });
     await _saveNotebook();
   }
 
   Future<void> _duplicatePage(int index) async {
     final source = _notebook.pages[index];
-    final clonedStrokes = source.strokes
-        .asMap()
-        .entries
-        .map((e) => e.value.cloneWithNewId('${e.value.id}_copy_${e.key}'))
-        .toList();
-    final clonedTextBlocks = source.textBlocks
-        .asMap()
-        .entries
-        .map((e) => e.value.cloneWithNewId('${e.value.id}_copy_${e.key}'))
-        .toList();
-    final clonedStickers = source.stickers
-        .asMap()
-        .entries
-        .map((e) => e.value.cloneWithNewId('${e.value.id}_copy_${e.key}'))
-        .toList();
-
     final copy = NotePage(
       id: 'page_${DateTime.now().microsecondsSinceEpoch}',
       pageIndex: index + 1,
       paperConfig: source.paperConfig.copyWith(),
-      strokes: clonedStrokes,
-      textBlocks: clonedTextBlocks,
-      stickers: clonedStickers,
+      strokes: source.strokes
+          .asMap()
+          .entries
+          .map((e) => e.value.cloneWithNewId('${e.value.id}_copy_${e.key}'))
+          .toList(),
+      textBlocks: source.textBlocks
+          .asMap()
+          .entries
+          .map((e) => e.value.cloneWithNewId('${e.value.id}_copy_${e.key}'))
+          .toList(),
+      stickers: source.stickers
+          .asMap()
+          .entries
+          .map((e) => e.value.cloneWithNewId('${e.value.id}_copy_${e.key}'))
+          .toList(),
+      stickyNotes: source.stickyNotes
+          .asMap()
+          .entries
+          .map((e) => e.value.cloneWithNewId('${e.value.id}_copy_${e.key}'))
+          .toList(),
+      images: source.images
+          .asMap()
+          .entries
+          .map((e) => e.value.cloneWithNewId('${e.value.id}_copy_${e.key}'))
+          .toList(),
       backgroundImagePath: source.backgroundImagePath,
       searchableText: source.searchableText,
     );
@@ -283,7 +393,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
       if (!Platform.isAndroid) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('PDF rendering uses Android native PdfRenderer.')),
+          const SnackBar(content: Text('PDF rendering uses Android PdfRenderer.')),
         );
         return;
       }
@@ -300,7 +410,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
             pageIndex: startIndex + i,
             paperConfig: const PaperConfig(
               style: PaperStyle.blank,
-              backgroundColorHex: '#F1F5F9',
+              backgroundColorHex: '#F1F3F5',
             ),
             strokes: [],
             backgroundImagePath: imagePaths[i],
@@ -382,10 +492,11 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     if (_notebook.audioRecordings.isEmpty) return;
     final rec = _notebook.audioRecordings.first;
     try {
-      final dur =
-          await NativeMediaService.instance.playAudio(rec.filePath, seekMs: seekMs);
+      final dur = await NativeMediaService.instance
+          .playAudio(rec.filePath, seekMs: seekMs);
       _audioTicker?.cancel();
-      _audioTicker = Timer.periodic(const Duration(milliseconds: 250), (_) async {
+      _audioTicker =
+          Timer.periodic(const Duration(milliseconds: 250), (_) async {
         final status = await NativeMediaService.instance.getAudioStatus();
         if (!mounted) return;
         setState(() {
@@ -393,9 +504,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
           _audioPositionMs = status.positionMs;
           if (status.durationMs > 0) _audioDurationMs = status.durationMs;
         });
-        if (!status.playing) {
-          _audioTicker?.cancel();
-        }
+        if (!status.playing) _audioTicker?.cancel();
       });
       setState(() {
         _isPlayingAudio = true;
@@ -417,7 +526,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     setState(() => _isPlayingAudio = false);
   }
 
-  // ---- Text Box Editor ----
+  // ---- Text Box, Sticky Note & Image Edit Dialogs ----
 
   Future<void> _openTextBoxDialog(
     Offset worldPos,
@@ -427,6 +536,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     String fontFamily = existing?.fontFamily ?? _activeFontFamily;
     double fontSize = existing?.fontSize ?? 22.0;
     String colorHex = existing?.colorHex ?? _activeColorHex;
+    String textAlign = existing?.textAlign ?? 'left';
+    String listType = existing?.listType ?? 'none';
 
     await showDialog(
       context: context,
@@ -435,7 +546,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
           title: Text(existing == null ? 'Insert Text Box' : 'Edit Text Box'),
           content: SingleChildScrollView(
             child: SizedBox(
-              width: 400,
+              width: 420,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -443,18 +554,60 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                   TextField(
                     controller: ctrl,
                     autofocus: true,
-                    maxLines: 4,
+                    maxLines: 5,
                     style: TextStyle(
                       fontFamily: fontFamily,
                       fontSize: fontSize.clamp(14.0, 26.0),
-                      color: _colorFromHex(colorHex),
+                      color: colorFromHex(colorHex),
                     ),
                     decoration: const InputDecoration(
-                      hintText: 'Type note text...',
+                      hintText: 'Type note text…',
                       border: OutlineInputBorder(),
                     ),
                   ),
                   const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      SegmentedButton<String>(
+                        showSelectedIcon: false,
+                        segments: const [
+                          ButtonSegment(
+                              value: 'left',
+                              icon: Icon(Icons.format_align_left_rounded,
+                                  size: 16)),
+                          ButtonSegment(
+                              value: 'center',
+                              icon: Icon(Icons.format_align_center_rounded,
+                                  size: 16)),
+                          ButtonSegment(
+                              value: 'right',
+                              icon: Icon(Icons.format_align_right_rounded,
+                                  size: 16)),
+                        ],
+                        selected: {textAlign},
+                        onSelectionChanged: (s) =>
+                            setDialogState(() => textAlign = s.first),
+                      ),
+                      const SizedBox(width: 8),
+                      SegmentedButton<String>(
+                        showSelectedIcon: false,
+                        segments: const [
+                          ButtonSegment(value: 'none', label: Text('Text')),
+                          ButtonSegment(
+                              value: 'bullet',
+                              icon: Icon(Icons.format_list_bulleted_rounded,
+                                  size: 16)),
+                          ButtonSegment(
+                              value: 'checkbox',
+                              icon: Icon(Icons.check_box_outlined, size: 16)),
+                        ],
+                        selected: {listType},
+                        onSelectionChanged: (s) =>
+                            setDialogState(() => listType = s.first),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
                   Wrap(
                     spacing: 6,
                     runSpacing: 6,
@@ -462,10 +615,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                       for (final opt in _fontOptions)
                         ChoiceChip(
                           visualDensity: VisualDensity.compact,
-                          label: Text(
-                            opt.$2,
-                            style: TextStyle(fontFamily: opt.$1),
-                          ),
+                          label: Text(opt.$2,
+                              style: TextStyle(fontFamily: opt.$1)),
                           selected: fontFamily == opt.$1,
                           onSelected: (_) =>
                               setDialogState(() => fontFamily = opt.$1),
@@ -517,6 +668,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                     fontFamily: fontFamily,
                     fontSize: fontSize,
                     colorHex: colorHex,
+                    textAlign: textAlign,
+                    listType: listType,
                   );
                   _canvasKey.currentState?.upsertTextBlock(block);
                 }
@@ -559,8 +712,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                 autofocus: true,
                 decoration: InputDecoration(
                   filled: true,
-                  fillColor: _colorFromHex(colorHex),
-                  hintText: 'Write a quick reminder...',
+                  fillColor: colorFromHex(colorHex),
+                  hintText: 'Write a quick reminder…',
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),
@@ -577,11 +730,11 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                         width: 26,
                         height: 26,
                         decoration: BoxDecoration(
-                          color: _colorFromHex(hex),
+                          color: colorFromHex(hex),
                           shape: BoxShape.circle,
                           border: Border.all(
                             color: colorHex == hex
-                                ? const Color(0xFF2563EB)
+                                ? InkwellColors.of(ctx).accent
                                 : Colors.black26,
                             width: colorHex == hex ? 2.5 : 1,
                           ),
@@ -633,11 +786,160 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     );
   }
 
+  Future<void> _openImageEditDialog(CanvasImageItem image) async {
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Text('Image Properties'),
+          content: SizedBox(
+            width: 320,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    const Text('Opacity'),
+                    Expanded(
+                      child: Slider(
+                        value: image.opacity.clamp(0.15, 1.0),
+                        min: 0.15,
+                        max: 1.0,
+                        onChanged: (v) {
+                          setDlg(() => image.opacity = v);
+                          _canvasKey.currentState?.updateCanvasImage(image);
+                        },
+                      ),
+                    ),
+                    Text('${(image.opacity * 100).round()}%'),
+                  ],
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        setDlg(() => image.rotationRad -= 1.5708);
+                        _canvasKey.currentState?.updateCanvasImage(image);
+                      },
+                      icon: const Icon(Icons.rotate_left_rounded, size: 18),
+                      label: const Text('-90°'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        setDlg(() => image.rotationRad += 1.5708);
+                        _canvasKey.currentState?.updateCanvasImage(image);
+                      },
+                      icon: const Icon(Icons.rotate_right_rounded, size: 18),
+                      label: const Text('+90°'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Lock image position'),
+                  value: image.locked,
+                  onChanged: (v) {
+                    setDlg(() => image.locked = v);
+                    _canvasKey.currentState?.updateCanvasImage(image);
+                  },
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                _canvasKey.currentState?.deleteCanvasImage(image.id);
+                Navigator.pop(ctx);
+              },
+              child: const Text('Delete', style: TextStyle(color: Colors.red)),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Done'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _insertImageFromDevice() async {
     final res = await FilePicker.platform.pickFiles(type: FileType.image);
     final path = res?.files.single.path;
     if (path == null || path.isEmpty) return;
     await _canvasKey.currentState?.addCanvasImage(path);
+  }
+
+  Future<void> _makeFlashcardFromSelection() async {
+    final summary =
+        await _canvasKey.currentState?.extractSelectionSummary() ?? '';
+    if (!mounted) return;
+    final frontCtrl = TextEditingController(
+      text: summary.isNotEmpty ? summary : 'Key Concept',
+    );
+    final backCtrl = TextEditingController();
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Make Study Flashcard'),
+        content: SizedBox(
+          width: 380,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: frontCtrl,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Front (Question / Prompt)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: backCtrl,
+                autofocus: summary.isNotEmpty,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Back (Answer / Explanation)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Add to Deck')),
+        ],
+      ),
+    );
+    if (saved == true &&
+        frontCtrl.text.trim().isNotEmpty &&
+        backCtrl.text.trim().isNotEmpty) {
+      setState(() {
+        _notebook.flashcards.add(FlashcardItem(
+          id: 'fc_${DateTime.now().microsecondsSinceEpoch}',
+          front: frontCtrl.text.trim(),
+          back: backCtrl.text.trim(),
+        ));
+      });
+      await _saveNotebook();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+              content: Text(
+                  'Flashcard added (${_notebook.flashcards.length} in deck)')),
+        );
+      }
+    }
   }
 
   // ---- OCR Scan & Search ----
@@ -698,7 +1000,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                     style: TextStyle(
                       fontFamily: selectedFont,
                       fontSize: fontSize.clamp(14.0, 26.0),
-                      color: _colorFromHex(_activeColorHex),
+                      color: colorFromHex(_activeColorHex),
                     ),
                     decoration: const InputDecoration(
                       labelText: 'Recognized text (editable)',
@@ -706,10 +1008,9 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                     ),
                   ),
                   const SizedBox(height: 14),
-                  const Text(
-                    'Font Style',
-                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                  ),
+                  const Text('Font Style',
+                      style:
+                          TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
@@ -717,10 +1018,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                     children: [
                       for (final opt in _fontOptions)
                         ChoiceChip(
-                          label: Text(
-                            opt.$2,
-                            style: TextStyle(fontFamily: opt.$1),
-                          ),
+                          label: Text(opt.$2,
+                              style: TextStyle(fontFamily: opt.$1)),
                           selected: selectedFont == opt.$1,
                           onSelected: (_) =>
                               setDialogState(() => selectedFont = opt.$1),
@@ -730,11 +1029,9 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                   const SizedBox(height: 12),
                   Row(
                     children: [
-                      Text(
-                        'Size: ${fontSize.round()}',
-                        style: const TextStyle(
-                            fontWeight: FontWeight.w600, fontSize: 13),
-                      ),
+                      Text('Size: ${fontSize.round()}',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w600, fontSize: 13)),
                       Expanded(
                         child: Slider(
                           value: fontSize,
@@ -813,7 +1110,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                   controller: controller,
                   autofocus: true,
                   decoration: const InputDecoration(
-                    hintText: 'Type keyword...',
+                    hintText: 'Type keyword…',
                     prefixIcon: Icon(Icons.search),
                     border: OutlineInputBorder(),
                   ),
@@ -828,7 +1125,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                   child: hits.isEmpty
                       ? const Center(
                           child: Text(
-                            'Tap the OCR scan icon on a page first, then search here.',
+                            'Scan or type notes first, then search across pages.',
                             textAlign: TextAlign.center,
                             style: TextStyle(color: Colors.black54),
                           ),
@@ -840,8 +1137,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                             final hit = hits[idx];
                             return ListTile(
                               leading: CircleAvatar(
-                                child: Text('${hit.pageIndex + 1}'),
-                              ),
+                                  child: Text('${hit.pageIndex + 1}')),
                               title: Text('Page ${hit.pageIndex + 1}'),
                               subtitle: Text(
                                 hit.snippet.isEmpty
@@ -876,122 +1172,116 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     );
   }
 
-  void _openPaperSettingsSheet() {
+  void _openPaperSettingsSheet({int? targetPageIndex}) {
+    final idx = targetPageIndex ?? _activePageIndex;
+    final page = _notebook.pages[idx];
+    PaperStyle selectedStyle = page.paperConfig.style;
+    String selectedBgHex = page.paperConfig.backgroundColorHex;
+    bool applyToAll = false;
+
     showModalBottomSheet(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) => Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Page Template & Paper Tint',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-              ),
-              const SizedBox(height: 12),
-              SegmentedButton<PaperStyle>(
-                segments: PaperStyle.values
-                    .map((s) => ButtonSegment(value: s, label: Text(s.label)))
-                    .toList(),
-                selected: {_activePage.paperConfig.style},
-                onSelectionChanged: (set) {
-                  setState(() {
-                    _activePage.paperConfig =
-                        _activePage.paperConfig.copyWith(style: set.first);
-                  });
-                  _saveNotebook();
-                  setSheetState(() {});
-                },
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  const Text('Paper Tint:',
-                      style: TextStyle(fontWeight: FontWeight.w600)),
-                  const SizedBox(width: 12),
-                  for (final tint in [
-                    ('#FFFDF9', 'Warm Cream'),
-                    ('#FFFFFF', 'Pure White'),
-                    ('#FEF9C3', 'Cornell Yellow'),
-                    ('#F1F5F9', 'Cool Gray'),
-                  ])
-                    Padding(
-                      padding: const EdgeInsets.only(right: 10),
-                      child: GestureDetector(
-                        onTap: () {
-                          setState(() {
-                            _activePage.paperConfig = _activePage.paperConfig
-                                .copyWith(backgroundColorHex: tint.$1);
-                          });
-                          _saveNotebook();
+        builder: (ctx, setSheetState) {
+          final tokens = InkwellColors.of(ctx);
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.72,
+            maxChildSize: 0.92,
+            builder: (_, scrollCtrl) => ListView(
+              controller: scrollCtrl,
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
+              children: [
+                Text(
+                  'Paper Template & Input Mode',
+                  style: TextStyle(
+                    fontFamily: 'PlayfairDisplay',
+                    fontWeight: FontWeight.w600,
+                    fontSize: 19,
+                    color: tokens.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                InkwellPaperPicker(
+                  selectedStyle: selectedStyle,
+                  selectedBgHex: selectedBgHex,
+                  onStyleChanged: (s) {
+                    setSheetState(() => selectedStyle = s);
+                  },
+                  onToneChanged: (t) {
+                    setSheetState(() => selectedBgHex = t.backgroundHex);
+                  },
+                ),
+                const SizedBox(height: 14),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('Apply to all ${_notebook.pages.length} pages'),
+                  value: applyToAll,
+                  onChanged: (v) => setSheetState(() => applyToAll = v),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    const Text('Stylus Mode:',
+                        style: TextStyle(fontWeight: FontWeight.w600)),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: SegmentedButton<DrawingInputMode>(
+                        segments: const [
+                          ButtonSegment(
+                            value: DrawingInputMode.activeStylusOnly,
+                            label: Text('Pencil Only'),
+                          ),
+                          ButtonSegment(
+                            value: DrawingInputMode.universalStylus,
+                            label: Text('Stylus + Touch'),
+                          ),
+                        ],
+                        selected: {_inputMode},
+                        onSelectionChanged: (set) {
+                          setState(() => _inputMode = set.first);
                           setSheetState(() {});
                         },
-                        child: Container(
-                          width: 32,
-                          height: 32,
-                          decoration: BoxDecoration(
-                            color: _colorFromHex(tint.$1),
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: _activePage.paperConfig.backgroundColorHex ==
-                                      tint.$1
-                                  ? const Color(0xFF2563EB)
-                                  : Colors.black26,
-                              width: 2.2,
-                            ),
-                          ),
-                        ),
                       ),
                     ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  const Text('Input Mode:',
-                      style: TextStyle(fontWeight: FontWeight.w600)),
-                  const SizedBox(width: 12),
-                  Flexible(
-                    child: SegmentedButton<DrawingInputMode>(
-                      segments: const [
-                        ButtonSegment(
-                          value: DrawingInputMode.activeStylusOnly,
-                          label: Text('Stylus Only'),
-                        ),
-                        ButtonSegment(
-                          value: DrawingInputMode.universalStylus,
-                          label: Text('Stylus + Touch'),
-                        ),
-                      ],
-                      selected: {_inputMode},
-                      onSelectionChanged: (set) {
-                        setState(() => _inputMode = set.first);
-                        setSheetState(() {});
-                      },
-                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: tokens.accent,
+                    minimumSize: const Size.fromHeight(44),
                   ),
-                ],
-              ),
-            ],
-          ),
-        ),
+                  onPressed: () {
+                    setState(() {
+                      if (applyToAll) {
+                        for (final p in _notebook.pages) {
+                          p.paperConfig = p.paperConfig.copyWith(
+                            style: selectedStyle,
+                            backgroundColorHex: selectedBgHex,
+                          );
+                        }
+                      } else {
+                        page.paperConfig = page.paperConfig.copyWith(
+                          style: selectedStyle,
+                          backgroundColorHex: selectedBgHex,
+                        );
+                      }
+                    });
+                    _saveNotebook();
+                    Navigator.pop(ctx);
+                  },
+                  child: Text(
+                      applyToAll ? 'Apply to All Pages' : 'Apply to This Page'),
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
-  }
-
-  Future<void> _exportCnote() async {
-    try {
-      await CnotePackageService.instance.exportAndShare(_notebook);
-      await _saveNotebook();
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Export error: $e')),
-      );
-    }
   }
 
   Future<void> _toggleLockNotebook() async {
@@ -1043,11 +1333,6 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     }
   }
 
-  Color _colorFromHex(String hex) {
-    final clean = hex.replaceAll('#', '').trim();
-    return Color(int.parse('FF$clean', radix: 16));
-  }
-
   String _formatMs(int ms) {
     final secs = (ms / 1000).floor();
     final m = (secs ~/ 60).toString().padLeft(2, '0');
@@ -1055,32 +1340,22 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     return '$m:$s';
   }
 
-  Widget _glassPill({required Widget child, EdgeInsetsGeometry? padding}) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+  Widget _floatingSurface(
+    InkwellColors tokens, {
+    required Widget child,
+    EdgeInsetsGeometry? padding,
+  }) {
     return Container(
-      padding: padding ?? const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      padding: padding ?? const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(24),
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: isDark
-              ? const [Color(0xEB1E2534), Color(0xE0141923)]
-              : [
-                  Colors.white.withValues(alpha: 0.96),
-                  const Color(0xFFF8FAFC).withValues(alpha: 0.90),
-                ],
-        ),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.14)
-              : Colors.white.withValues(alpha: 0.90),
-        ),
-        boxShadow: [
+        color: tokens.bgSurface.withValues(alpha: 0.94),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: tokens.border),
+        boxShadow: const [
           BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.30 : 0.08),
-            blurRadius: 14,
-            offset: const Offset(0, 4),
+            color: Color(0x1E000000),
+            blurRadius: 24,
+            offset: Offset(0, 8),
           ),
         ],
       ),
@@ -1088,24 +1363,39 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     );
   }
 
+  void _cycleDockEdgeFromDrag(Offset delta) {
+    if (delta.distance < 18) return;
+    setState(() {
+      if (delta.dy.abs() > delta.dx.abs()) {
+        _dockEdge = delta.dy < 0 ? _DockEdge.top : _DockEdge.bottom;
+      } else {
+        _dockEdge = delta.dx < 0 ? _DockEdge.left : _DockEdge.right;
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    final tokens = InkwellColors.of(context);
     final page = _activePage;
     final canUndo = _canvasKey.currentState?.canUndo ?? false;
     final canRedo = _canvasKey.currentState?.canRedo ?? false;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final fg = isDark ? Colors.white : const Color(0xFF0F172A);
-
     final isTablet = MediaQuery.sizeOf(context).width >= 720;
+    final isPdfPage =
+        page.backgroundImagePath != null && page.backgroundImagePath!.isNotEmpty;
 
     return Scaffold(
       key: _scaffoldKey,
-      backgroundColor: isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
+      backgroundColor: tokens.bgSunken,
       drawer: PageNavigatorDrawer(
         notebook: _notebook,
         activePageIndex: _activePageIndex,
         onSelectPage: (idx) => setState(() => _activePageIndex = idx),
         onAddPage: _addPage,
+        onInsertPage: (idx, {required after}) =>
+            _addPage(insertAt: after ? idx + 1 : idx),
+        onReorderPage: _reorderPages,
+        onChangeTemplate: (idx) => _openPaperSettingsSheet(targetPageIndex: idx),
         onDuplicatePage: _duplicatePage,
         onDeletePage: _deletePage,
       ),
@@ -1113,1545 +1403,1208 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
         bindings: {
           const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
               _canvasKey.currentState?.undo(),
+          const SingleActivator(LogicalKeyboardKey.keyZ,
+              control: true, shift: true): () =>
+              _canvasKey.currentState?.redo(),
           const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
               _canvasKey.currentState?.redo(),
           const SingleActivator(LogicalKeyboardKey.keyZ, meta: true): () =>
               _canvasKey.currentState?.undo(),
+          const SingleActivator(LogicalKeyboardKey.keyP): () {
+            if (!_modalDialogOpen) setState(() => _toolMode = CanvasToolMode.pen);
+          },
+          const SingleActivator(LogicalKeyboardKey.keyH): () {
+            if (!_modalDialogOpen) {
+              setState(() => _toolMode = CanvasToolMode.highlighter);
+            }
+          },
+          const SingleActivator(LogicalKeyboardKey.keyE): () {
+            if (!_modalDialogOpen) {
+              setState(() => _toolMode = CanvasToolMode.strokeEraser);
+            }
+          },
+          const SingleActivator(LogicalKeyboardKey.keyL): () {
+            if (!_modalDialogOpen) setState(() => _toolMode = CanvasToolMode.lasso);
+          },
+          const SingleActivator(LogicalKeyboardKey.keyT): () {
+            if (!_modalDialogOpen) {
+              setState(() => _toolMode = CanvasToolMode.textBox);
+            }
+          },
+          const SingleActivator(LogicalKeyboardKey.keyF): () {
+            if (!_modalDialogOpen) setState(() => _focusMode = !_focusMode);
+          },
+          const SingleActivator(LogicalKeyboardKey.space): () {
+            if (!_modalDialogOpen) {
+              setState(() {
+                _toolMode = _toolMode == CanvasToolMode.pan
+                    ? _lastDrawMode
+                    : CanvasToolMode.pan;
+              });
+            }
+          },
+          const SingleActivator(LogicalKeyboardKey.bracketLeft): () {
+            if (!_modalDialogOpen) {
+              setState(() => _lineWidth = (_lineWidth - 0.8).clamp(0.5, 24.0));
+            }
+          },
+          const SingleActivator(LogicalKeyboardKey.bracketRight): () {
+            if (!_modalDialogOpen) {
+              setState(() => _lineWidth = (_lineWidth + 0.8).clamp(0.5, 24.0));
+            }
+          },
         },
         child: Focus(
           autofocus: true,
           child: SafeArea(
-        child: Stack(
-          children: [
-            // Full-bleed infinite vector canvas (+ optional tablet Dual-Page reference pane)
-            Positioned.fill(
-              child: Row(
-                children: [
-                  Expanded(
-                    child: RepaintBoundary(
-                      child: Listener(
-                        onPointerDown: (_) {
-                          if (_showToolInspector) {
-                            setState(() => _showToolInspector = false);
-                          }
-                        },
-                        child: InfiniteNoteCanvas(
-                          key: _canvasKey,
-                          page: page,
-                          toolMode: _toolMode,
-                          shapeType: _shapeType,
-                          brushStyle: _brushStyle,
-                          selectedColorHex: _activeColorHex,
-                          lineWidth: _activeLineWidth,
-                          inputMode: _inputMode,
-                          simulatedTiltDegrees: _simulatedTiltDegrees,
-                          autoConvertToFont: _autoConvertToFont,
-                          beautifyHandwriting: _beautifyHandwriting,
-                          eraseHighlighterOnly: _eraseHighlighterOnly,
-                          activeFontFamily: _activeFontFamily,
-                          selectedSticker: _selectedSticker,
-                          showRuler: _showRuler,
-                          karaokeSyncMode: _karaokeSyncMode,
-                          activeAudioOffsetProvider: _currentAudioOffsetMs,
-                          onStrokeAudioSeek: (ms) => _playRecording(seekMs: ms),
-                          onSelectionChanged: (hasSel) =>
-                              setState(() => _hasLassoSelection = hasSel),
-                          onTextBoxRequested: _openTextBoxDialog,
-                          onStickyNoteRequested: _openStickyNoteDialog,
-                          onHistoryChanged: () {
-                            setState(() {});
-                            _saveNotebook();
-                          },
-                          onZoomChanged: (z) => setState(() {}),
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (_dualPageSplit &&
-                      isTablet &&
-                      _notebook.pages.length > 1)
-                    Container(
-                      width: 320,
-                      decoration: BoxDecoration(
-                        color: isDark
-                            ? const Color(0xFF161B26)
-                            : const Color(0xFFF8FAFC),
-                        border: Border(
-                          left: BorderSide(
-                            color: isDark
-                                ? Colors.white12
-                                : const Color(0xFFE2E8F0),
-                          ),
-                        ),
-                      ),
-                      child: _buildDualPageReferencePane(),
-                    ),
-                ],
-              ),
-            ),
-
-            // 1 & 2. TOP BAR PILLS (Back + Pages + Title + Undo/Redo | Audio + OCR + Search + Paper + Menu)
-            Positioned(
-              top: 10,
-              left: 10,
-              right: 10,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Flexible(
-                    child: _glassPill(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _topIconButton(
-                              tooltip: 'Back to Library',
-                              icon: Icons.chevron_left_rounded,
-                              iconSize: 21,
-                              onPressed: () async {
-                                await _saveNotebook();
-                                if (mounted) Navigator.pop(context);
-                              },
-                            ),
-                            _topIconButton(
-                              tooltip: 'Page Thumbnails',
-                              icon: Icons.grid_view_rounded,
-                              iconSize: 18,
-                              onPressed: () =>
-                                  _scaffoldKey.currentState?.openDrawer(),
-                            ),
-                            InkWell(
-                              onTap: _renameNotebookDialog,
-                              borderRadius: BorderRadius.circular(12),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 4, vertical: 4),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (_notebook.isLocked)
-                                      const Padding(
-                                        padding: EdgeInsets.only(right: 3),
-                                        child: Icon(Icons.lock_rounded, size: 12),
-                                      ),
-                                    ConstrainedBox(
-                                      constraints: BoxConstraints(
-                                        maxWidth:
-                                            MediaQuery.sizeOf(context).width >=
-                                                    720
-                                                ? 180
-                                                : 64,
-                                      ),
-                                      child: Text(
-                                        _notebook.title,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.w700,
-                                          fontSize: 12.5,
-                                          color: fg,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                            _topIconButton(
-                              tooltip: 'Undo',
-                              icon: Icons.undo_rounded,
-                              iconSize: 18,
-                              onPressed: canUndo
-                                  ? () => _canvasKey.currentState?.undo()
-                                  : null,
-                            ),
-                            _topIconButton(
-                              tooltip: 'Redo',
-                              icon: Icons.redo_rounded,
-                              iconSize: 18,
-                              onPressed: canRedo
-                                  ? () => _canvasKey.currentState?.redo()
-                                  : null,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  _glassPill(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _topIconButton(
-                          tooltip: _isRecordingAudio
-                              ? 'Stop Recording'
-                              : 'Audio Recording & Sync',
-                          icon: _isRecordingAudio
-                              ? Icons.stop_circle_rounded
-                              : Icons.mic_none_rounded,
-                          iconSize: 19,
-                          color: _isRecordingAudio
-                              ? const Color(0xFFDC2626)
-                              : null,
-                          onPressed: () {
-                            if (_isRecordingAudio) {
-                              _toggleAudioRecording();
-                            } else {
-                              setState(() => _showAudioBar = !_showAudioBar);
-                            }
-                          },
-                        ),
-                        _isRunningOcr
-                            ? const Padding(
-                                padding: EdgeInsets.all(8),
-                                child: SizedBox(
-                                  width: 15,
-                                  height: 15,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
-                                ),
-                              )
-                            : _topIconButton(
-                                tooltip: 'Handwriting OCR Scan',
-                                icon: Icons.document_scanner_outlined,
-                                iconSize: 18,
-                                onPressed: _runHandwritingOcr,
-                              ),
-                        _topIconButton(
-                          tooltip: 'Search Notes',
-                          icon: Icons.search_rounded,
-                          iconSize: 18,
-                          onPressed: _openFtsSearchDialog,
-                        ),
-                        _topIconButton(
-                          tooltip: 'Paper Template & Stylus Mode',
-                          icon: Icons.description_outlined,
-                          iconSize: 18,
-                          onPressed: _openPaperSettingsSheet,
-                        ),
-                        PopupMenuButton<String>(
-                          padding: const EdgeInsets.all(4),
-                          iconSize: 19,
-                          tooltip: 'Notebook Options',
-                          icon: const Icon(Icons.more_horiz_rounded, size: 20),
-                          onSelected: (val) {
-                            if (val == 'add_page') _addPage();
-                            if (val == 'import_pdf') _importPdfIntoNotebook();
-                            if (val == 'insert_image') _insertImageFromDevice();
-                            if (val == 'dock_pos') {
-                              setState(() {
-                                _dockAtBottom = !_dockAtBottom;
-                                _dockOffset = Offset.zero;
-                              });
-                            }
-                            if (val == 'dual_page') {
-                              setState(
-                                  () => _dualPageSplit = !_dualPageSplit);
-                            }
-                            if (val == 'flashcards') {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => FlashcardsScreen(
-                                    notebook: _notebook,
-                                    onSave: _saveNotebook,
-                                  ),
-                                ),
-                              );
-                            }
-                            if (val == 'lock') _toggleLockNotebook();
-                            if (val == 'export') _exportCnote();
-                            if (val == 'clear') {
-                              _canvasKey.currentState?.clearPage();
-                            }
-                          },
-                          itemBuilder: (_) => [
-                            const PopupMenuItem(
-                              value: 'insert_image',
-                              child: ListTile(
-                                dense: true,
-                                leading: Icon(Icons.add_photo_alternate_outlined),
-                                title: Text('Insert Image'),
-                              ),
-                            ),
-                            PopupMenuItem(
-                              value: 'dock_pos',
-                              child: ListTile(
-                                dense: true,
-                                leading: Icon(_dockAtBottom
-                                    ? Icons.vertical_align_top_rounded
-                                    : Icons.vertical_align_bottom_rounded),
-                                title: Text(_dockAtBottom
-                                    ? 'Dock Toolbar at Top'
-                                    : 'Dock Toolbar at Bottom'),
-                              ),
-                            ),
-                            if (isTablet && _notebook.pages.length > 1)
-                              PopupMenuItem(
-                                value: 'dual_page',
-                                child: ListTile(
-                                  dense: true,
-                                  leading: Icon(_dualPageSplit
-                                      ? Icons.chrome_reader_mode_rounded
-                                      : Icons.chrome_reader_mode_outlined),
-                                  title: Text(_dualPageSplit
-                                      ? 'Close Dual-Page View'
-                                      : 'Dual-Page Split View'),
-                                ),
-                              ),
-                            const PopupMenuItem(
-                              value: 'add_page',
-                              child: ListTile(
-                                dense: true,
-                                leading: Icon(Icons.note_add_outlined),
-                                title: Text('New Page'),
-                              ),
-                            ),
-                            const PopupMenuItem(
-                              value: 'import_pdf',
-                              child: ListTile(
-                                dense: true,
-                                leading: Icon(Icons.picture_as_pdf_outlined),
-                                title: Text('Import PDF Pages'),
-                              ),
-                            ),
-                            PopupMenuItem(
-                              value: 'flashcards',
-                              child: ListTile(
-                                dense: true,
-                                leading: const Icon(Icons.style_outlined),
-                                title: Text(_s.flashcards),
-                              ),
-                            ),
-                            PopupMenuItem(
-                              value: 'lock',
-                              child: ListTile(
-                                dense: true,
-                                leading: Icon(_notebook.isLocked
-                                    ? Icons.lock_open_rounded
-                                    : Icons.lock_outline_rounded),
-                                title: Text(_notebook.isLocked
-                                    ? 'Unlock Notebook'
-                                    : 'Lock with Passcode'),
-                              ),
-                            ),
-                            const PopupMenuItem(
-                              value: 'export',
-                              child: ListTile(
-                                dense: true,
-                                leading: Icon(Icons.ios_share),
-                                title: Text('Export .cnote Bundle'),
-                              ),
-                            ),
-                            const PopupMenuItem(
-                              value: 'clear',
-                              child: ListTile(
-                                dense: true,
-                                leading:
-                                    Icon(Icons.delete_outline, color: Colors.red),
-                                title: Text('Clear Current Page',
-                                    style: TextStyle(color: Colors.red)),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            // 3. FLOATING COLLANOTE TOOL CAPSULE + CONTEXT POPOVERS
-            Positioned(
-              top: _dockAtBottom ? null : (64 + _dockOffset.dy),
-              bottom: _dockAtBottom ? 66 : null,
-              left: 0,
-              right: 0,
-              child: Center(
-                child: Transform.translate(
-                  offset: Offset(_dockOffset.dx, 0),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
+            child: Stack(
+              children: [
+                // Canvas + Optional Right Outline / Cards Panel
+                Positioned.fill(
+                  child: Row(
                     children: [
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        child: Wrap(
-                          alignment: WrapAlignment.center,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 10,
-                          runSpacing: 6,
-                          children: [
-                      GestureDetector(
-                        onPanUpdate: (details) {
-                          setState(() => _dockOffset += details.delta);
-                        },
-                        child: _glassPill(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 5),
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Padding(
-                                  padding: EdgeInsets.only(right: 2),
-                                  child: Icon(
-                                    Icons.drag_indicator_rounded,
-                                    size: 17,
-                                    color: Color(0xFF94A3B8),
-                                  ),
+                      Expanded(
+                        child: Container(
+                          margin: _focusMode
+                              ? EdgeInsets.zero
+                              : EdgeInsets.fromLTRB(
+                                  _dockEdge == _DockEdge.left && !_toolbarCollapsed
+                                      ? 64
+                                      : 0,
+                                  58,
+                                  _dockEdge == _DockEdge.right && !_toolbarCollapsed
+                                      ? 64
+                                      : 0,
+                                  0,
                                 ),
-                                _toolButton(
-                                  mode: CanvasToolMode.pen,
-                                  icon: Icons.edit_rounded,
-                                  tooltip: 'Pen',
-                                ),
-                                _toolButton(
-                                  mode: CanvasToolMode.pencil,
-                                  icon: Icons.brush_rounded,
-                                  tooltip: 'Graphite Pencil',
-                                ),
-                                _toolButton(
-                                  mode: CanvasToolMode.highlighter,
-                                  icon: Icons.border_color_rounded,
-                                  tooltip: 'Highlighter',
-                                ),
-                                Tooltip(
-                                  message: _autoConvertToFont
-                                      ? 'Live Font Mode ON ($_activeFontFamily)'
-                                      : 'Live Font Mode (Auto-convert handwriting)',
-                                  child: InkWell(
-                                    borderRadius: BorderRadius.circular(16),
-                                    onTap: () {
-                                      setState(() {
-                                        if (!_autoConvertToFont) {
-                                          _autoConvertToFont = true;
-                                          _showToolInspector = true;
-                                          if (_toolMode ==
-                                                  CanvasToolMode
-                                                      .precisionEraser ||
-                                              _toolMode ==
-                                                  CanvasToolMode.strokeEraser) {
-                                            _toolMode = CanvasToolMode.pen;
-                                          }
-                                        } else {
-                                          _showToolInspector =
-                                              !_showToolInspector;
-                                        }
-                                      });
-                                      if (_autoConvertToFont) {
-                                        HandwritingOcrService.instance
-                                            .warmupDigitalInk();
-                                      }
-                                    },
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 7, vertical: 6),
-                                      decoration: BoxDecoration(
-                                        gradient: _autoConvertToFont
-                                            ? const LinearGradient(
-                                                begin: Alignment.topLeft,
-                                                end: Alignment.bottomRight,
-                                                colors: [
-                                                  Color(0xFF3B82F6),
-                                                  Color(0xFF7C3AED),
-                                                ],
-                                              )
-                                            : null,
-                                        borderRadius: BorderRadius.circular(16),
-                                        boxShadow: _autoConvertToFont
-                                            ? [
-                                                BoxShadow(
-                                                  color: const Color(0xFF4F46E5)
-                                                      .withValues(alpha: 0.30),
-                                                  blurRadius: 6,
-                                                  offset: const Offset(0, 2),
-                                                ),
-                                              ]
-                                            : null,
-                                      ),
-                                      child: Icon(
-                                        Icons.text_fields_rounded,
-                                        size: 18,
-                                        color: _autoConvertToFont
-                                            ? Colors.white
-                                            : (isDark
-                                                ? Colors.white70
-                                                : const Color(0xFF334155)),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                Container(
-                                  width: 1,
-                                  height: 18,
-                                  margin:
-                                      const EdgeInsets.symmetric(horizontal: 4),
-                                  color: isDark
-                                      ? Colors.white12
-                                      : const Color(0xFFE2E8F0),
-                                ),
-                                _toolButton(
-                                  mode: CanvasToolMode.precisionEraser,
-                                  icon: Icons.auto_fix_normal_rounded,
-                                  tooltip: 'Precision Eraser',
-                                ),
-                                _toolButton(
-                                  mode: CanvasToolMode.strokeEraser,
-                                  icon: Icons.delete_sweep_rounded,
-                                  tooltip: 'Whole-Stroke Eraser',
-                                ),
-                                _toolButton(
-                                  mode: CanvasToolMode.lasso,
-                                  icon: Icons.gesture_rounded,
-                                  tooltip: 'Lasso Select',
-                                ),
-                                _toolButton(
-                                  mode: CanvasToolMode.shape,
-                                  icon: Icons.category_rounded,
-                                  tooltip: 'Geometric Shapes',
-                                ),
-                                _toolButton(
-                                  mode: CanvasToolMode.textBox,
-                                  icon: Icons.title_rounded,
-                                  tooltip: 'Text Box',
-                                ),
-                                _toolButton(
-                                  mode: CanvasToolMode.sticker,
-                                  icon: Icons.emoji_emotions_outlined,
-                                  tooltip: 'Stickers',
-                                ),
-                                _toolButton(
-                                  mode: CanvasToolMode.stickyNote,
-                                  icon: Icons.sticky_note_2_outlined,
-                                  tooltip: 'Sticky Note',
-                                ),
-                                _toolButton(
-                                  mode: CanvasToolMode.laser,
-                                  icon: Icons.flare_rounded,
-                                  tooltip: 'Laser Pointer',
-                                ),
-                                Tooltip(
-                                  message: 'Insert Image',
-                                  child: InkWell(
-                                    borderRadius: BorderRadius.circular(16),
-                                    onTap: _insertImageFromDevice,
-                                    child: Container(
-                                      padding: const EdgeInsets.all(7),
-                                      child: Icon(
-                                        Icons.add_photo_alternate_outlined,
-                                        size: 18,
-                                        color: isDark
-                                            ? Colors.white70
-                                            : const Color(0xFF334155),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                Tooltip(
-                                  message: 'Ruler & Protractor',
-                                  child: InkWell(
-                                    borderRadius: BorderRadius.circular(16),
-                                    onTap: () =>
-                                        setState(() => _showRuler = !_showRuler),
-                                    child: Container(
-                                      padding: const EdgeInsets.all(7),
-                                      decoration: BoxDecoration(
-                                        color: _showRuler
-                                            ? const Color(0xFF2563EB)
-                                            : Colors.transparent,
-                                        borderRadius: BorderRadius.circular(16),
-                                      ),
-                                      child: Icon(
-                                        Icons.straighten_rounded,
-                                        size: 18,
-                                        color: _showRuler
-                                            ? Colors.white
-                                            : (isDark
-                                                ? Colors.white70
-                                                : const Color(0xFF334155)),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      // Always-visible CollaNote Liquid Glass Color & Thickness Capsule
-                      _glassPill(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 4),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            for (int i = 0; i < _quickColors.length; i++)
-                              GestureDetector(
-                                onTap: () => setState(() {
-                                  _selectedColorSlot = i;
-                                  if (_toolMode ==
-                                          CanvasToolMode.precisionEraser ||
-                                      _toolMode ==
-                                          CanvasToolMode.strokeEraser) {
-                                    _toolMode = CanvasToolMode.pen;
-                                  }
-                                }),
-                                child: Container(
-                                  margin: const EdgeInsets.symmetric(
-                                      horizontal: 3),
-                                  width: 21,
-                                  height: 21,
-                                  decoration: BoxDecoration(
-                                    color: _colorFromHex(_quickColors[i]),
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: _selectedColorSlot == i
-                                          ? Colors.white
-                                          : Colors.black.withValues(alpha: 0.10),
-                                      width: _selectedColorSlot == i ? 2.2 : 1,
-                                    ),
-                                    boxShadow: _selectedColorSlot == i
-                                        ? [
-                                            BoxShadow(
-                                              color:
-                                                  _colorFromHex(_quickColors[i])
-                                                      .withValues(alpha: 0.65),
-                                              blurRadius: 6,
-                                            ),
-                                          ]
-                                        : null,
-                                  ),
-                                ),
-                              ),
-                            Container(
-                              width: 1,
-                              height: 16,
-                              margin: const EdgeInsets.symmetric(horizontal: 6),
-                              color: isDark
-                                  ? Colors.white12
-                                  : const Color(0xFFCBD5E1),
-                            ),
-                            for (int w = 0; w < _strokePresets.length; w++)
-                              GestureDetector(
-                                onTap: () =>
-                                    setState(() => _selectedWidthSlot = w),
-                                child: Container(
-                                  margin: const EdgeInsets.symmetric(
-                                      horizontal: 2),
-                                  width: 22,
-                                  height: 22,
-                                  decoration: BoxDecoration(
-                                    color: _selectedWidthSlot == w
-                                        ? const Color(0xFF3B82F6)
-                                            .withValues(alpha: 0.16)
-                                        : Colors.transparent,
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: Center(
-                                    child: Container(
-                                      width: 4.5 + (w * 3.2),
-                                      height: 4.5 + (w * 3.2),
-                                      decoration: BoxDecoration(
-                                        color: fg,
-                                        shape: BoxShape.circle,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            const SizedBox(width: 4),
-                            InkWell(
-                              borderRadius: BorderRadius.circular(12),
-                              onTap: () => setState(() =>
-                                  _showToolInspector = !_showToolInspector),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 6, vertical: 3),
-                                decoration: BoxDecoration(
-                                  color: _showToolInspector
-                                      ? const Color(0xFF3B82F6)
-                                          .withValues(alpha: 0.16)
-                                      : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                child: Icon(
-                                  _showToolInspector
-                                      ? Icons.expand_less_rounded
-                                      : Icons.tune_rounded,
-                                  size: 16,
-                                  color: _showToolInspector
-                                      ? const Color(0xFF2563EB)
-                                      : fg,
-                                ),
-                              ),
-                            ),
-                            if (_autoConvertToFont) ...[
-                              const SizedBox(width: 4),
-                              InkWell(
-                                borderRadius: BorderRadius.circular(12),
-                                onTap: () => setState(() =>
-                                    _showToolInspector = !_showToolInspector),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 8, vertical: 3),
-                                  decoration: BoxDecoration(
-                                    gradient: const LinearGradient(
-                                      colors: [
-                                        Color(0xFF3B82F6),
-                                        Color(0xFF7C3AED),
-                                      ],
-                                    ),
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Text(
-                                    _activeFontFamily,
-                                    style: TextStyle(
-                                      fontFamily: _activeFontFamily,
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                ),
+                          decoration: BoxDecoration(
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Color(0x14000000),
+                                blurRadius: 20,
                               ),
                             ],
-                          ],
+                          ),
+                          child: RepaintBoundary(
+                            child: Listener(
+                              onPointerDown: (_) {
+                                if (_activePopover != _ActivePopover.none) {
+                                  setState(
+                                      () => _activePopover = _ActivePopover.none);
+                                }
+                              },
+                              child: InfiniteNoteCanvas(
+                                key: _canvasKey,
+                                page: page,
+                                toolMode: _toolMode,
+                                shapeType: _shapeType,
+                                brushStyle: _brushStyle,
+                                activePenId: _activePenId,
+                                selectedColorHex: _activeColorHex,
+                                lineWidth: _lineWidth,
+                                strokeOpacity: _strokeOpacity,
+                                stabilizerStrength: _stabilizerStrength,
+                                eraserSize: _eraserSize,
+                                eraserPencilOnly: _eraserPencilOnly,
+                                flatHighlighter: _flatHighlighter,
+                                highlighterStraightLine:
+                                    _highlighterStraightLine,
+                                snapFreehandToShape: _snapFreehandToShape,
+                                shapeFilled: _shapeFilled,
+                                inputMode: _inputMode,
+                                simulatedTiltDegrees: _simulatedTiltDegrees,
+                                autoConvertToFont: _autoConvertToFont,
+                                beautifyHandwriting: _beautifyHandwriting,
+                                eraseHighlighterOnly: _eraseHighlighterOnly,
+                                activeFontFamily: _activeFontFamily,
+                                selectedSticker: _selectedSticker,
+                                showRuler: _showRuler,
+                                karaokeSyncMode: _karaokeSyncMode,
+                                activeAudioOffsetProvider:
+                                    _currentAudioOffsetMs,
+                                onStrokeAudioSeek: (ms) =>
+                                    _playRecording(seekMs: ms),
+                                onSelectionChanged: (hasSel) =>
+                                    setState(() => _hasLassoSelection = hasSel),
+                                onThreeFingerTap: () =>
+                                    setState(() => _focusMode = !_focusMode),
+                                onImageTapped: _openImageEditDialog,
+                                onTextBoxRequested: _openTextBoxDialog,
+                                onStickyNoteRequested: _openStickyNoteDialog,
+                                onHistoryChanged: () {
+                                  setState(() {});
+                                  _saveNotebook();
+                                },
+                                onZoomChanged: (_) => setState(() {}),
+                              ),
+                            ),
+                          ),
                         ),
                       ),
-                          ],
-                        ),
-                      ),
-
-                      // Audio Recorder & Karaoke Playback Bar
-                      if (_showAudioBar)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 6, left: 12, right: 12),
-                          child: _glassPill(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 12, vertical: 6),
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  FilledButton.icon(
-                                    style: FilledButton.styleFrom(
-                                      backgroundColor: _isRecordingAudio
-                                          ? const Color(0xFFDC2626)
-                                          : const Color(0xFF2563EB),
-                                      visualDensity: VisualDensity.compact,
-                                    ),
-                                    onPressed: _toggleAudioRecording,
-                                    icon: Icon(
-                                      _isRecordingAudio
-                                          ? Icons.stop_rounded
-                                          : Icons.fiber_manual_record_rounded,
-                                      size: 16,
-                                    ),
-                                    label: Text(_isRecordingAudio
-                                        ? 'Stop (${_formatMs(_recordingElapsedMs)})'
-                                        : 'Record Lecture'),
-                                  ),
-                                  if (_notebook.audioRecordings.isNotEmpty) ...[
-                                    const SizedBox(width: 8),
-                                    IconButton(
-                                      visualDensity: VisualDensity.compact,
-                                      tooltip:
-                                          _isPlayingAudio ? 'Pause' : 'Play Latest',
-                                      onPressed: _isPlayingAudio
-                                          ? _pausePlayback
-                                          : () => _playRecording(),
-                                      icon: Icon(_isPlayingAudio
-                                          ? Icons.pause_circle_filled_rounded
-                                          : Icons.play_circle_filled_rounded),
-                                    ),
-                                    Text(
-                                      '${_formatMs(_audioPositionMs)} / ${_formatMs(_audioDurationMs > 0 ? _audioDurationMs : _notebook.audioRecordings.first.durationMs)}',
-                                      style: const TextStyle(fontSize: 12),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    FilterChip(
-                                      visualDensity: VisualDensity.compact,
-                                      label: const Text('Karaoke Tap'),
-                                      selected: _karaokeSyncMode,
-                                      onSelected: (v) =>
-                                          setState(() => _karaokeSyncMode = v),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
+                      if (_rightPanelOpen && isTablet && !_focusMode)
+                        Container(
+                          width: 280,
+                          margin: const EdgeInsets.only(top: 56),
+                          decoration: BoxDecoration(
+                            color: tokens.bgSurface,
+                            border:
+                                Border(left: BorderSide(color: tokens.border)),
                           ),
+                          child: _buildRightPanel(tokens),
                         ),
-
-                      // Shape Picker Bar
-                      if (_toolMode == CanvasToolMode.shape)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: _glassPill(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 10, vertical: 4),
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  for (final st in CanvasShapeType.values)
-                                    Padding(
-                                      padding: const EdgeInsets.only(right: 4),
-                                      child: ChoiceChip(
-                                        visualDensity: VisualDensity.compact,
-                                        label: Text(st.label),
-                                        selected: _shapeType == st,
-                                        onSelected: (_) =>
-                                            setState(() => _shapeType = st),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-
-                      // Sticker Picker Bar
-                      if (_toolMode == CanvasToolMode.sticker)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: _glassPill(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 10, vertical: 4),
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  for (final st in _stickerOptions)
-                                    InkWell(
-                                      borderRadius: BorderRadius.circular(12),
-                                      onTap: () => setState(
-                                          () => _selectedSticker = st),
-                                      child: Container(
-                                        margin: const EdgeInsets.symmetric(
-                                            horizontal: 3),
-                                        padding: const EdgeInsets.all(5),
-                                        decoration: BoxDecoration(
-                                          color: _selectedSticker == st
-                                              ? const Color(0xFFDBEAFE)
-                                              : Colors.transparent,
-                                          borderRadius:
-                                              BorderRadius.circular(10),
-                                        ),
-                                        child: Text(st,
-                                            style:
-                                                const TextStyle(fontSize: 20)),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-
-                      // Lasso Selection Action Bar
-                      if (_hasLassoSelection)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: _glassPill(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 10, vertical: 4),
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  ActionChip(
-                                    visualDensity: VisualDensity.compact,
-                                    avatar: const Icon(Icons.palette_outlined,
-                                        size: 16),
-                                    label: const Text('Recolor'),
-                                    onPressed: () => _canvasKey.currentState
-                                        ?.recolorSelection(_activeColorHex),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  ActionChip(
-                                    visualDensity: VisualDensity.compact,
-                                    avatar: const Icon(
-                                        Icons.auto_fix_high_rounded,
-                                        size: 16),
-                                    label: const Text('Beautify'),
-                                    onPressed: () {
-                                      final count = _canvasKey.currentState
-                                              ?.beautifyStrokes(
-                                                  onlySelected: true) ??
-                                          0;
-                                      if (mounted) {
-                                        ScaffoldMessenger.of(context)
-                                            .showSnackBar(
-                                          SnackBar(
-                                            behavior: SnackBarBehavior.floating,
-                                            content: Text(count > 0
-                                                ? 'Beautified $count stroke${count == 1 ? '' : 's'}'
-                                                : 'Select pen/pencil strokes to beautify'),
-                                          ),
-                                        );
-                                      }
-                                    },
-                                  ),
-                                  const SizedBox(width: 6),
-                                  ActionChip(
-                                    visualDensity: VisualDensity.compact,
-                                    avatar: const Icon(Icons.text_fields,
-                                        size: 16),
-                                    label: const Text('OCR → Font'),
-                                    onPressed: () async {
-                                      final txt = await _canvasKey.currentState
-                                          ?.convertSelectionToFont(
-                                              _activeFontFamily);
-                                      if (mounted &&
-                                          (txt == null || txt.isEmpty)) {
-                                        ScaffoldMessenger.of(context)
-                                            .showSnackBar(
-                                          const SnackBar(
-                                              content: Text(
-                                                  'No handwriting recognized in selection')),
-                                        );
-                                      }
-                                    },
-                                  ),
-                                  const SizedBox(width: 6),
-                                  ActionChip(
-                                    visualDensity: VisualDensity.compact,
-                                    avatar: const Icon(Icons.copy_rounded,
-                                        size: 16),
-                                    label: const Text('Duplicate'),
-                                    onPressed: () => _canvasKey.currentState
-                                        ?.duplicateSelection(),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  ActionChip(
-                                    visualDensity: VisualDensity.compact,
-                                    avatar: const Icon(Icons.delete_outline,
-                                        size: 16, color: Colors.red),
-                                    label: const Text('Delete',
-                                        style: TextStyle(color: Colors.red)),
-                                    onPressed: () => _canvasKey.currentState
-                                        ?.deleteSelection(),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-
-                      // Expandable Tool Inspector (Extra Colors + Brush + Tilt + Auto-Font)
-                      AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 220),
-                        switchInCurve: Curves.easeOutCubic,
-                        switchOutCurve: Curves.easeInCubic,
-                        transitionBuilder: (child, anim) => SizeTransition(
-                          sizeFactor: anim,
-                          axisAlignment: -1.0,
-                          child: FadeTransition(opacity: anim, child: child),
-                        ),
-                        child: _showToolInspector
-                            ? Padding(
-                                key: const ValueKey('inspector_open'),
-                                padding: const EdgeInsets.only(
-                                    top: 6, left: 12, right: 12),
-                                child: _glassPill(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 14, vertical: 10),
-                                  child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    for (final hex in _extraColors)
-                                      GestureDetector(
-                                        onTap: () {
-                                          setState(() {
-                                            _quickColors[_selectedColorSlot] =
-                                                hex;
-                                          });
-                                        },
-                                        child: Container(
-                                          margin: const EdgeInsets.symmetric(
-                                              horizontal: 5),
-                                          width: 24,
-                                          height: 24,
-                                          decoration: BoxDecoration(
-                                            color: _colorFromHex(hex),
-                                            shape: BoxShape.circle,
-                                            border: Border.all(
-                                                color: Colors.black12),
-                                          ),
-                                        ),
-                                      ),
-                                    const SizedBox(width: 6),
-                                    IconButton(
-                                      visualDensity: VisualDensity.compact,
-                                      padding: EdgeInsets.zero,
-                                      constraints: const BoxConstraints(
-                                          minWidth: 26, minHeight: 26),
-                                      tooltip: 'Close Inspector',
-                                      onPressed: () => setState(
-                                          () => _showToolInspector = false),
-                                      icon: const Icon(Icons.close_rounded,
-                                          size: 18),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 8),
-                                SegmentedButton<PenBrushStyle>(
-                                  segments: PenBrushStyle.values
-                                      .map((b) => ButtonSegment(
-                                            value: b,
-                                            label: Text(b.label,
-                                                style: const TextStyle(
-                                                    fontSize: 11)),
-                                          ))
-                                      .toList(),
-                                  selected: {_brushStyle},
-                                  onSelectionChanged: (s) =>
-                                      setState(() => _brushStyle = s.first),
-                                ),
-                                const SizedBox(height: 6),
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(Icons.architecture_rounded,
-                                        size: 16),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      'Tilt: ${_simulatedTiltDegrees.round()}°',
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w600,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                    SizedBox(
-                                      width: 140,
-                                      height: 28,
-                                      child: Slider(
-                                        value: _simulatedTiltDegrees,
-                                        min: 15,
-                                        max: 90,
-                                        onChanged: (v) => setState(
-                                            () => _simulatedTiltDegrees = v),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(Icons.layers_clear_rounded,
-                                        size: 15, color: Color(0xFF2563EB)),
-                                    const SizedBox(width: 5),
-                                    const Text(
-                                      'Erase Highlighter Only:',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w600,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    Switch.adaptive(
-                                      value: _eraseHighlighterOnly,
-                                      onChanged: (v) => setState(
-                                          () => _eraseHighlighterOnly = v),
-                                    ),
-                                  ],
-                                ),
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(Icons.auto_fix_high_rounded,
-                                        size: 16, color: Color(0xFF2563EB)),
-                                    const SizedBox(width: 6),
-                                    const Text(
-                                      'Auto-Convert Font:',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w600,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Switch.adaptive(
-                                      value: _autoConvertToFont,
-                                      onChanged: (v) {
-                                        setState(() {
-                                          _autoConvertToFont = v;
-                                          if (v &&
-                                              (_toolMode ==
-                                                      CanvasToolMode
-                                                          .precisionEraser ||
-                                                  _toolMode ==
-                                                      CanvasToolMode
-                                                          .strokeEraser)) {
-                                            _toolMode = CanvasToolMode.pen;
-                                          }
-                                        });
-                                        if (v) {
-                                          HandwritingOcrService.instance
-                                              .warmupDigitalInk();
-                                        }
-                                      },
-                                    ),
-                                  ],
-                                ),
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(
-                                      Icons.auto_fix_high_rounded,
-                                      size: 15,
-                                      color: Color(0xFF7C3AED),
-                                    ),
-                                    const SizedBox(width: 5),
-                                    const Text(
-                                      'Beautify Ink:',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w600,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Switch.adaptive(
-                                      value: _beautifyHandwriting,
-                                      onChanged: (v) => setState(
-                                          () => _beautifyHandwriting = v),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    OutlinedButton(
-                                      style: OutlinedButton.styleFrom(
-                                        visualDensity: VisualDensity.compact,
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 10, vertical: 4),
-                                      ),
-                                      onPressed: () {
-                                        final count = _canvasKey.currentState
-                                                ?.beautifyStrokes() ??
-                                            0;
-                                        if (mounted) {
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(
-                                            SnackBar(
-                                              behavior:
-                                                  SnackBarBehavior.floating,
-                                              content: Text(count > 0
-                                                  ? 'Beautified $count stroke${count == 1 ? '' : 's'} on Page ${_activePageIndex + 1}'
-                                                  : 'No pen/pencil strokes to beautify on this page'),
-                                            ),
-                                          );
-                                        }
-                                      },
-                                      child: const Text(
-                                        'Beautify Page',
-                                        style: TextStyle(fontSize: 11.5),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                ValueListenableBuilder<bool>(
-                                  valueListenable: HandwritingOcrService
-                                      .instance.digitalInkReady,
-                                  builder: (_, ready, __) => Padding(
-                                    padding: const EdgeInsets.only(bottom: 6),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          ready
-                                              ? Icons.check_circle_rounded
-                                              : Icons.downloading_rounded,
-                                          size: 13,
-                                          color: ready
-                                              ? const Color(0xFF16A34A)
-                                              : const Color(0xFFD97706),
-                                        ),
-                                        const SizedBox(width: 5),
-                                        Text(
-                                          ready
-                                              ? 'Digital Ink Engine Ready'
-                                              : 'Downloading Handwriting Model...',
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w500,
-                                            color: ready
-                                                ? const Color(0xFF15803D)
-                                                : const Color(0xFFB45309),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                                SingleChildScrollView(
-                                  scrollDirection: Axis.horizontal,
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      for (final opt in _fontOptions)
-                                        Padding(
-                                          padding:
-                                              const EdgeInsets.only(right: 8),
-                                          child: InkWell(
-                                            borderRadius:
-                                                BorderRadius.circular(14),
-                                            onTap: () => setState(() {
-                                              _activeFontFamily = opt.$1;
-                                            }),
-                                            child: AnimatedContainer(
-                                              duration: const Duration(
-                                                  milliseconds: 160),
-                                              curve: Curves.easeOutCubic,
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                      horizontal: 11,
-                                                      vertical: 6),
-                                              decoration: BoxDecoration(
-                                                borderRadius:
-                                                    BorderRadius.circular(14),
-                                                color: _activeFontFamily ==
-                                                        opt.$1
-                                                    ? const Color(0xFF3B82F6)
-                                                        .withValues(
-                                                            alpha: isDark
-                                                                ? 0.24
-                                                                : 0.12)
-                                                    : (isDark
-                                                        ? Colors.white
-                                                            .withValues(
-                                                                alpha: 0.06)
-                                                        : Colors.black
-                                                            .withValues(
-                                                                alpha: 0.04)),
-                                                border: Border.all(
-                                                  color: _activeFontFamily ==
-                                                          opt.$1
-                                                      ? const Color(0xFF3B82F6)
-                                                      : Colors.transparent,
-                                                  width: 1.4,
-                                                ),
-                                              ),
-                                              child: Column(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Text(
-                                                    'Aa',
-                                                    style: TextStyle(
-                                                      fontFamily: opt.$1,
-                                                      fontSize: 16,
-                                                      fontWeight:
-                                                          FontWeight.w700,
-                                                      color:
-                                                          _activeFontFamily ==
-                                                                  opt.$1
-                                                              ? const Color(
-                                                                  0xFF3B82F6)
-                                                              : fg,
-                                                    ),
-                                                  ),
-                                                  Text(
-                                                    opt.$2,
-                                                    style: TextStyle(
-                                                      fontSize: 10.5,
-                                                      fontWeight:
-                                                          FontWeight.w600,
-                                                      color: isDark
-                                                          ? Colors.white70
-                                                          : const Color(
-                                                              0xFF475569),
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        )
-                            : const SizedBox.shrink(
-                                key: ValueKey('inspector_closed'),
-                              ),
-                      ),
                     ],
                   ),
                 ),
-              ),
-            ),
 
-            // 4. BOTTOM-LEFT PAGE PILL
-            Positioned(
-              bottom: 14,
-              left: 14,
-              child: _glassPill(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (_notebook.pages.length > 1)
-                      InkWell(
-                        onTap: _activePageIndex > 0
-                            ? () => setState(() => _activePageIndex--)
-                            : null,
-                        borderRadius: BorderRadius.circular(12),
-                        child: Padding(
-                          padding: const EdgeInsets.all(2),
-                          child: Icon(
-                            Icons.chevron_left_rounded,
-                            size: 18,
-                            color: _activePageIndex > 0
-                                ? fg
-                                : fg.withValues(alpha: 0.3),
+                // TOP BAR (56px translucent bar) OR FOCUS RESTORE PILL
+                if (_focusMode)
+                  Positioned(
+                    top: 10,
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: () => setState(() => _focusMode = false),
+                        child: _floatingSurface(
+                          tokens,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 7),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.visibility_rounded,
+                                  size: 16, color: tokens.accent),
+                              const SizedBox(width: 6),
+                              Text(
+                                'Exit Focus Mode',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.textPrimary,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      child: Text(
-                        'Page ${_activePageIndex + 1} / ${_notebook.pages.length}',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 12.5,
-                          color: fg,
-                        ),
-                      ),
                     ),
-                    if (_notebook.pages.length > 1)
-                      InkWell(
-                        onTap: _activePageIndex < _notebook.pages.length - 1
-                            ? () => setState(() => _activePageIndex++)
-                            : null,
-                        borderRadius: BorderRadius.circular(12),
-                        child: Padding(
-                          padding: const EdgeInsets.all(2),
-                          child: Icon(
-                            Icons.chevron_right_rounded,
-                            size: 18,
-                            color: _activePageIndex < _notebook.pages.length - 1
-                                ? fg
-                                : fg.withValues(alpha: 0.3),
+                  )
+                else ...[
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: Container(
+                      height: 56,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: tokens.bgSurface.withValues(alpha: 0.92),
+                        border:
+                            Border(bottom: BorderSide(color: tokens.border)),
+                      ),
+                      child: Row(
+                        children: [
+                          Hero(
+                            tag: 'nb_cover_${_notebook.id}',
+                            child: Material(
+                              color: Colors.transparent,
+                              child: IconButton(
+                                tooltip: 'Back to Library',
+                                onPressed: () async {
+                                  await _saveNotebook();
+                                  if (mounted) Navigator.pop(context);
+                                },
+                                icon: const Icon(Icons.chevron_left_rounded),
+                              ),
+                            ),
                           ),
-                        ),
+                          IconButton(
+                            tooltip: 'Page Thumbnails',
+                            onPressed: () =>
+                                _scaffoldKey.currentState?.openDrawer(),
+                            icon: const Icon(Icons.grid_view_rounded, size: 20),
+                          ),
+                          Flexible(
+                            child: InkWell(
+                              onTap: _renameNotebookDialog,
+                              borderRadius: BorderRadius.circular(8),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 6),
+                                child: Text(
+                                  _notebook.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontFamily: 'PlayfairDisplay',
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: isTablet ? 17 : 15,
+                                    color: tokens.textPrimary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: _jumpToPageDialog,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: tokens.bgSunken,
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(color: tokens.border),
+                              ),
+                              child: Text(
+                                '${_activePageIndex + 1} / ${_notebook.pages.length}',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (isTablet) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: (_isSaving
+                                        ? tokens.accentSoft
+                                        : tokens.success.withValues(alpha: 0.12)),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    _isSaving
+                                        ? Icons.sync_rounded
+                                        : Icons.check_circle_rounded,
+                                    size: 13,
+                                    color: _isSaving
+                                        ? tokens.accent
+                                        : tokens.success,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    _isSaving ? 'Saving' : 'Saved',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: _isSaving
+                                          ? tokens.accent
+                                          : tokens.success,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                          const Spacer(),
+                          IconButton(
+                            tooltip: 'Undo (Ctrl+Z)',
+                            onPressed: canUndo
+                                ? () => _canvasKey.currentState?.undo()
+                                : null,
+                            icon: const Icon(Icons.undo_rounded, size: 20),
+                          ),
+                          IconButton(
+                            tooltip: 'Redo (Ctrl+Shift+Z)',
+                            onPressed: canRedo
+                                ? () => _canvasKey.currentState?.redo()
+                                : null,
+                            icon: const Icon(Icons.redo_rounded, size: 20),
+                          ),
+                          if (isPdfPage && isTablet) ...[
+                            ActionChip(
+                              visualDensity: VisualDensity.compact,
+                              label: const Text('Fit Width'),
+                              onPressed: () =>
+                                  _canvasKey.currentState?.resetZoom(),
+                            ),
+                            const SizedBox(width: 4),
+                          ],
+                          IconButton(
+                            tooltip: 'Search Notes',
+                            onPressed: _openFtsSearchDialog,
+                            icon: const Icon(Icons.search_rounded, size: 20),
+                          ),
+                          IconButton(
+                            tooltip: _isRecordingAudio
+                                ? 'Stop Audio'
+                                : 'Audio Notes',
+                            onPressed: () {
+                              if (_isRecordingAudio) {
+                                _toggleAudioRecording();
+                              } else {
+                                setState(() => _showAudioBar = !_showAudioBar);
+                              }
+                            },
+                            icon: Icon(
+                              _isRecordingAudio
+                                  ? Icons.stop_circle_rounded
+                                  : Icons.mic_none_rounded,
+                              size: 20,
+                              color: _isRecordingAudio ? tokens.danger : null,
+                            ),
+                          ),
+                          _isRunningOcr
+                              ? const Padding(
+                                  padding: EdgeInsets.all(10),
+                                  child: SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2),
+                                  ),
+                                )
+                              : IconButton(
+                                  tooltip: 'Recognize Handwriting (OCR)',
+                                  onPressed: _runHandwritingOcr,
+                                  icon: const Icon(
+                                      Icons.document_scanner_outlined,
+                                      size: 20),
+                                ),
+                          IconButton(
+                            tooltip: 'Export / Share',
+                            onPressed: () => showInkwellExportSheet(
+                              context: context,
+                              notebook: _notebook,
+                              activePageIndex: _activePageIndex,
+                            ),
+                            icon: const Icon(Icons.ios_share_rounded, size: 20),
+                          ),
+                          PopupMenuButton<String>(
+                            tooltip: 'More Options',
+                            icon: const Icon(Icons.more_horiz_rounded),
+                            onSelected: (v) async {
+                              switch (v) {
+                                case 'paper':
+                                  _openPaperSettingsSheet();
+                                  break;
+                                case 'ruler':
+                                  setState(() => _showRuler = !_showRuler);
+                                  break;
+                                case 'focus':
+                                  setState(() => _focusMode = true);
+                                  break;
+                                case 'panel':
+                                  setState(() =>
+                                      _rightPanelOpen = !_rightPanelOpen);
+                                  break;
+                                case 'flashcards':
+                                  await Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => FlashcardsScreen(
+                                        notebook: _notebook,
+                                        settings: widget.settings,
+                                        onSettingsChanged:
+                                            widget.onSettingsChanged,
+                                        onSave: () => _repo.saveFlashcards(
+                                            _notebook.id, _notebook.flashcards),
+                                      ),
+                                    ),
+                                  );
+                                  await _saveNotebook();
+                                  break;
+                                case 'image':
+                                  await _insertImageFromDevice();
+                                  break;
+                                case 'import_pdf':
+                                  await _importPdfIntoNotebook();
+                                  break;
+                                case 'lock':
+                                  await _toggleLockNotebook();
+                                  break;
+                                case 'add_page':
+                                  await _addPage();
+                                  break;
+                              }
+                            },
+                            itemBuilder: (_) => [
+                              const PopupMenuItem(
+                                value: 'paper',
+                                child: Text('Paper Template & Tone…'),
+                              ),
+                              PopupMenuItem(
+                                value: 'ruler',
+                                child: Text(
+                                    _showRuler ? 'Hide Ruler' : 'Show Ruler'),
+                              ),
+                              const PopupMenuItem(
+                                value: 'image',
+                                child: Text('Insert Image…'),
+                              ),
+                              const PopupMenuItem(
+                                value: 'import_pdf',
+                                child: Text('Append PDF Pages…'),
+                              ),
+                              const PopupMenuItem(
+                                value: 'flashcards',
+                                child: Text('Study Flashcards'),
+                              ),
+                              if (isTablet)
+                                PopupMenuItem(
+                                  value: 'panel',
+                                  child: Text(_rightPanelOpen
+                                      ? 'Close Outline Panel'
+                                      : 'Open Outline / Reference'),
+                                ),
+                              const PopupMenuItem(
+                                value: 'focus',
+                                child: Text('Focus Mode (F)'),
+                              ),
+                              PopupMenuItem(
+                                value: 'lock',
+                                child: Text(_notebook.isLocked
+                                    ? 'Unlock Notebook'
+                                    : 'Lock with Passcode'),
+                              ),
+                              const PopupMenuItem(
+                                value: 'add_page',
+                                child: Text('Add New Page'),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
-                    const SizedBox(width: 4),
-                    InkWell(
-                      onTap: _addPage,
-                      borderRadius: BorderRadius.circular(12),
-                      child: const Padding(
-                        padding: EdgeInsets.all(2),
-                        child: Icon(Icons.add_circle_outline_rounded,
-                            size: 18, color: Color(0xFF2563EB)),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-            // 5. BOTTOM-RIGHT ZOOM PILL
-            Positioned(
-              bottom: 14,
-              right: 14,
-              child: GestureDetector(
-                onTap: () => _canvasKey.currentState?.resetZoom(),
-                child: _glassPill(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  child: Text(
-                    '${((_canvasKey.currentState?.zoom ?? 1.0) * 100).round()}%',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w600,
-                      fontSize: 12.5,
-                      color: fg,
                     ),
                   ),
-                ),
-              ),
+
+                  // 2. FLOATING DOCKED TOOLBAR (Top / Bottom / Left / Right)
+                  _buildFloatingDock(tokens, canUndo, canRedo),
+
+                  // 3. ANCHORED POPOVERS (Pen / Highlighter / Eraser / Shapes / Stickers)
+                  if (_activePopover != _ActivePopover.none)
+                    Positioned(
+                      bottom: _dockEdge == _DockEdge.top ? null : 82,
+                      top: _dockEdge == _DockEdge.top ? 132 : null,
+                      left: 16,
+                      right: 16,
+                      child: Center(
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 220),
+                          child: _floatingSurface(
+                            tokens,
+                            padding: EdgeInsets.zero,
+                            child: _buildActivePopover(tokens),
+                          ),
+                        ),
+                      ),
+                    ),
+
+                  // 4. LASSO CONTEXTUAL ACTION BAR
+                  if (_hasLassoSelection)
+                    Positioned(
+                      top: 66,
+                      left: 16,
+                      right: 16,
+                      child: Center(
+                        child: _buildLassoBar(tokens),
+                      ),
+                    ),
+
+                  // 5. AUDIO BAR
+                  if (_showAudioBar)
+                    Positioned(
+                      top: _hasLassoSelection ? 122 : 66,
+                      left: 16,
+                      right: 16,
+                      child: Center(child: _buildAudioBar(tokens)),
+                    ),
+
+                  // 6. BOTTOM-RIGHT ZOOM PILL
+                  Positioned(
+                    bottom: 14,
+                    right: 14,
+                    child: GestureDetector(
+                      onTap: () => _canvasKey.currentState?.resetZoom(),
+                      child: _floatingSurface(
+                        tokens,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 6),
+                        child: Text(
+                          '${((_canvasKey.currentState?.zoom ?? 1.0) * 100).round()}%',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 12.5,
+                            color: tokens.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
-          ],
-        ),
-      ),
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildDualPageReferencePane() {
-    final refIndex = _activePageIndex > 0 ? _activePageIndex - 1 : 1;
-    final refPage = _notebook.pages[refIndex];
+  Widget _buildFloatingDock(InkwellColors tokens, bool canUndo, bool canRedo) {
+    final isVertical =
+        _dockEdge == _DockEdge.left || _dockEdge == _DockEdge.right;
+
+    if (_toolbarCollapsed) {
+      return Positioned(
+        top: _dockEdge == _DockEdge.top ? 66 : null,
+        bottom: _dockEdge == _DockEdge.bottom ? 16 : null,
+        left: _dockEdge == _DockEdge.left ? 12 : null,
+        right: _dockEdge == _DockEdge.right ? 12 : null,
+        child: FloatingActionButton(
+          mini: true,
+          heroTag: null,
+          backgroundColor: tokens.bgSurface,
+          foregroundColor: tokens.accent,
+          onPressed: () => setState(() => _toolbarCollapsed = false),
+          child: const Icon(Icons.edit_rounded),
+        ),
+      );
+    }
+
+    final favPens = widget.settings.favoritePenIds.take(3).toList();
+    final items = <Widget>[
+      GestureDetector(
+        onPanEnd: (d) => _cycleDockEdgeFromDrag(d.velocity.pixelsPerSecond),
+        child: Tooltip(
+          message: 'Drag toward an edge to dock Top/Bottom/Left/Right',
+          child: Padding(
+            padding: const EdgeInsets.all(6),
+            child: Icon(Icons.drag_indicator_rounded,
+                size: 18, color: tokens.textMuted),
+          ),
+        ),
+      ),
+      for (final favId in favPens)
+        _favPenButton(tokens, favId),
+      _toolButton(
+        tokens: tokens,
+        mode: CanvasToolMode.pen,
+        popover: _ActivePopover.pen,
+        icon: Icons.edit_rounded,
+        tooltip: 'Pen (${PenPresetConfig.byId(_activePenId).name}) [P]',
+      ),
+      _toolButton(
+        tokens: tokens,
+        mode: CanvasToolMode.highlighter,
+        popover: _ActivePopover.highlighter,
+        icon: Icons.border_color_rounded,
+        tooltip: 'Highlighter [H]',
+      ),
+      _toolButton(
+        tokens: tokens,
+        mode: CanvasToolMode.strokeEraser,
+        popover: _ActivePopover.eraser,
+        icon: Icons.cleaning_services_rounded,
+        tooltip: 'Eraser [E]',
+      ),
+      _toolButton(
+        tokens: tokens,
+        mode: CanvasToolMode.lasso,
+        icon: Icons.gesture_rounded,
+        tooltip: 'Lasso Select [L]',
+      ),
+      _toolButton(
+        tokens: tokens,
+        mode: CanvasToolMode.shape,
+        popover: _ActivePopover.shape,
+        icon: Icons.category_outlined,
+        tooltip: 'Shapes',
+      ),
+      _toolButton(
+        tokens: tokens,
+        mode: CanvasToolMode.textBox,
+        icon: Icons.title_rounded,
+        tooltip: 'Text Box [T]',
+      ),
+      _dockActionIcon(
+        tokens: tokens,
+        icon: Icons.image_outlined,
+        tooltip: 'Insert Image',
+        onTap: _insertImageFromDevice,
+      ),
+      _toolButton(
+        tokens: tokens,
+        mode: CanvasToolMode.sticker,
+        popover: _ActivePopover.sticker,
+        icon: Icons.emoji_emotions_outlined,
+        tooltip: 'Stickers',
+      ),
+      _toolButton(
+        tokens: tokens,
+        mode: CanvasToolMode.laser,
+        icon: Icons.flare_rounded,
+        tooltip: 'Laser Pointer',
+      ),
+      Tooltip(
+        message: 'Live Font Mode ($_activeFontFamily)',
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () {
+            setState(() {
+              if (!_autoConvertToFont) {
+                _autoConvertToFont = true;
+                _activePopover = _ActivePopover.pen;
+              } else {
+                _autoConvertToFont = false;
+              }
+            });
+            if (_autoConvertToFont) {
+              HandwritingOcrService.instance.warmupDigitalInk();
+            }
+          },
+          child: Container(
+            width: 38,
+            height: 38,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: _autoConvertToFont ? tokens.accentSoft : Colors.transparent,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(
+              Icons.text_fields_rounded,
+              size: 19,
+              color: _autoConvertToFont ? tokens.accent : tokens.textPrimary,
+            ),
+          ),
+        ),
+      ),
+      GestureDetector(
+        onTap: () async {
+          final picked =
+              await showInkwellColorPickerDialog(context, _activeColorHex);
+          if (picked != null) _updateColorSelection(picked);
+        },
+        child: Tooltip(
+          message: 'Ink Color',
+          child: Container(
+            width: 26,
+            height: 26,
+            margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+            decoration: BoxDecoration(
+              color: colorFromHex(_activeColorHex),
+              shape: BoxShape.circle,
+              border: Border.all(color: tokens.border, width: 2),
+            ),
+          ),
+        ),
+      ),
+      _toolButton(
+        tokens: tokens,
+        mode: CanvasToolMode.pan,
+        icon: Icons.pan_tool_outlined,
+        tooltip: 'Hand / Pan [Space]',
+      ),
+      PopupMenuButton<_DockEdge>(
+        tooltip: 'Dock Position & Collapse',
+        icon: Icon(Icons.unfold_less_rounded, size: 18, color: tokens.textMuted),
+        onSelected: (edge) => setState(() => _dockEdge = edge),
+        itemBuilder: (_) => [
+          const PopupMenuItem(value: _DockEdge.top, child: Text('Dock Top')),
+          const PopupMenuItem(
+              value: _DockEdge.bottom, child: Text('Dock Bottom')),
+          const PopupMenuItem(value: _DockEdge.left, child: Text('Dock Left')),
+          const PopupMenuItem(
+              value: _DockEdge.right, child: Text('Dock Right')),
+        ],
+      ),
+      _dockActionIcon(
+        tokens: tokens,
+        icon: Icons.minimize_rounded,
+        tooltip: 'Collapse toolbar',
+        onTap: () => setState(() => _toolbarCollapsed = true),
+      ),
+    ];
+
+    final dockChild = _floatingSurface(
+      tokens,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      child: SingleChildScrollView(
+        scrollDirection: isVertical ? Axis.vertical : Axis.horizontal,
+        child: isVertical
+            ? Column(mainAxisSize: MainAxisSize.min, children: items)
+            : Row(mainAxisSize: MainAxisSize.min, children: items),
+      ),
+    );
+
+    if (_dockEdge == _DockEdge.top) {
+      return Positioned(top: 66, left: 14, right: 14, child: Center(child: dockChild));
+    } else if (_dockEdge == _DockEdge.bottom) {
+      return Positioned(
+          bottom: 14, left: 14, right: 76, child: Center(child: dockChild));
+    } else if (_dockEdge == _DockEdge.left) {
+      return Positioned(left: 10, top: 70, bottom: 70, child: Center(child: dockChild));
+    } else {
+      return Positioned(right: 10, top: 70, bottom: 70, child: Center(child: dockChild));
+    }
+  }
+
+  Widget _favPenButton(InkwellColors tokens, String penId) {
+    final preset = PenPresetConfig.byId(penId);
+    final isCurrent = _activePenId == penId &&
+        (_toolMode == CanvasToolMode.pen || _toolMode == CanvasToolMode.pencil);
+    return Tooltip(
+      message: 'Favorite: ${preset.name}',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: () {
+          _selectPenPreset(preset);
+          setState(() => _activePopover = _ActivePopover.none);
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
+          margin: const EdgeInsets.symmetric(horizontal: 2),
+          decoration: BoxDecoration(
+            color: isCurrent ? tokens.accentSoft : tokens.bgSunken,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: isCurrent ? tokens.accent : tokens.border,
+            ),
+          ),
+          child: Text(
+            preset.name.substring(0, preset.name.length > 3 ? 3 : preset.name.length),
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+              color: isCurrent ? tokens.accent : tokens.textMuted,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _toolButton({
+    required InkwellColors tokens,
+    required CanvasToolMode mode,
+    _ActivePopover? popover,
+    required IconData icon,
+    required String tooltip,
+  }) {
+    final isEraserGroup = mode == CanvasToolMode.strokeEraser &&
+        (_toolMode == CanvasToolMode.strokeEraser ||
+            _toolMode == CanvasToolMode.precisionEraser);
+    final isPenGroup = mode == CanvasToolMode.pen &&
+        (_toolMode == CanvasToolMode.pen || _toolMode == CanvasToolMode.pencil);
+    final isSelected = _toolMode == mode || isEraserGroup || isPenGroup;
+
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => setState(() {
+          if (isSelected && popover != null) {
+            _activePopover =
+                _activePopover == popover ? _ActivePopover.none : popover;
+          } else {
+            _toolMode = mode;
+            if (mode == CanvasToolMode.pen ||
+                mode == CanvasToolMode.pencil ||
+                mode == CanvasToolMode.highlighter) {
+              _lastDrawMode = mode;
+            }
+            _activePopover = _ActivePopover.none;
+          }
+        }),
+        onLongPress: popover == null
+            ? null
+            : () => setState(() {
+                  _toolMode = mode;
+                  _activePopover = popover;
+                }),
+        child: Container(
+          width: 40,
+          height: 40,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: isSelected ? tokens.accentSoft : Colors.transparent,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(
+            icon,
+            size: 20,
+            color: isSelected ? tokens.accent : tokens.textPrimary,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _dockActionIcon({
+    required InkwellColors tokens,
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: SizedBox(
+          width: 40,
+          height: 40,
+          child: Icon(icon, size: 20, color: tokens.textPrimary),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActivePopover(InkwellColors tokens) {
+    switch (_activePopover) {
+      case _ActivePopover.pen:
+        return InkwellPenPopover(
+          activePenId: _activePenId,
+          activeColorHex: _activeColorHex,
+          lineWidth: _lineWidth,
+          opacity: _strokeOpacity,
+          stabilizer: _stabilizerStrength,
+          recentColors: widget.settings.recentColorHexes,
+          favoritePenIds: widget.settings.favoritePenIds,
+          autoConvertToFont: _autoConvertToFont,
+          beautifyHandwriting: _beautifyHandwriting,
+          digitalInkReady: HandwritingOcrService.instance.digitalInkReady.value,
+          activeFontFamily: _activeFontFamily,
+          onSelectPreset: _selectPenPreset,
+          onSelectColor: _updateColorSelection,
+          onOpenCustomColor: () async {
+            final hex =
+                await showInkwellColorPickerDialog(context, _activeColorHex);
+            if (hex != null) _updateColorSelection(hex);
+          },
+          onWidthChanged: (v) => setState(() => _lineWidth = v),
+          onOpacityChanged: (v) => setState(() => _strokeOpacity = v),
+          onStabilizerChanged: (v) => setState(() => _stabilizerStrength = v),
+          onToggleFavoritePen: () => _toggleFavoritePen(_activePenId),
+          onAutoConvertChanged: (v) {
+            setState(() => _autoConvertToFont = v);
+            if (v) HandwritingOcrService.instance.warmupDigitalInk();
+          },
+          onBeautifyChanged: (v) => setState(() => _beautifyHandwriting = v),
+          onBeautifyPage: () {
+            final c = _canvasKey.currentState?.beautifyStrokes() ?? 0;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Beautified $c stroke(s)')),
+            );
+          },
+          onFontFamilyChanged: (f) => setState(() => _activeFontFamily = f),
+          onClose: () => setState(() => _activePopover = _ActivePopover.none),
+        );
+
+      case _ActivePopover.highlighter:
+        return InkwellHighlighterPopover(
+          flatTip: _flatHighlighter,
+          straightLineHold: _highlighterStraightLine,
+          lineWidth: _lineWidth,
+          activeColorHex: _activeColorHex,
+          onTipChanged: (v) => setState(() => _flatHighlighter = v),
+          onStraightLineChanged: (v) =>
+              setState(() => _highlighterStraightLine = v),
+          onWidthChanged: (v) => setState(() => _lineWidth = v),
+          onColorSelected: _updateColorSelection,
+          onClose: () => setState(() => _activePopover = _ActivePopover.none),
+        );
+
+      case _ActivePopover.eraser:
+        return InkwellEraserPopover(
+          toolMode: _toolMode,
+          eraseHighlighterOnly: _eraseHighlighterOnly,
+          eraserPencilOnly: _eraserPencilOnly,
+          eraserSize: _eraserSize,
+          onModeChanged: (m) => setState(() => _toolMode = m),
+          onHighlightOnlyChanged: (v) =>
+              setState(() => _eraseHighlighterOnly = v),
+          onPencilOnlyChanged: (v) => setState(() => _eraserPencilOnly = v),
+          onSizeChanged: (v) => setState(() => _eraserSize = v),
+          onClearPage: () => _canvasKey.currentState?.clearPage(),
+          onClose: () => setState(() => _activePopover = _ActivePopover.none),
+        );
+
+      case _ActivePopover.shape:
+        return InkwellShapePopover(
+          shapeType: _shapeType,
+          filled: _shapeFilled,
+          snapFreehand: _snapFreehandToShape,
+          onShapeSelected: (s) => setState(() => _shapeType = s),
+          onFilledChanged: (v) => setState(() => _shapeFilled = v),
+          onSnapFreehandChanged: (v) =>
+              setState(() => _snapFreehandToShape = v),
+          onClose: () => setState(() => _activePopover = _ActivePopover.none),
+        );
+
+      case _ActivePopover.sticker:
+        return Padding(
+          padding: const EdgeInsets.all(14),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 340),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Recent Stickers',
+                    style: TextStyle(fontSize: 11.5, color: tokens.textMuted)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    for (final s in _recentStickers)
+                      _stickerChip(tokens, s),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text('All Stickers',
+                    style: TextStyle(fontSize: 11.5, color: tokens.textMuted)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final s in _stickerOptions)
+                      _stickerChip(tokens, s),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+
+      case _ActivePopover.none:
+        return const SizedBox.shrink();
+    }
+  }
+
+  Widget _stickerChip(InkwellColors tokens, String emoji) {
+    final sel = _selectedSticker == emoji;
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: () {
+        setState(() {
+          _selectedSticker = emoji;
+          _recentStickers.remove(emoji);
+          _recentStickers.insert(0, emoji);
+          if (_recentStickers.length > 5) _recentStickers.removeLast();
+        });
+      },
+      child: Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: sel ? tokens.accentSoft : tokens.bgApp,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: sel ? tokens.accent : tokens.border),
+        ),
+        child: Text(emoji, style: const TextStyle(fontSize: 22)),
+      ),
+    );
+  }
+
+  Widget _buildLassoBar(InkwellColors tokens) {
+    final canPaste = _canvasKey.currentState?.canPaste ?? false;
+    return _floatingSurface(
+      tokens,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _lassoChip(Icons.content_cut_rounded, 'Cut',
+                () => _canvasKey.currentState?.cutSelection()),
+            _lassoChip(Icons.content_copy_rounded, 'Copy',
+                () => _canvasKey.currentState?.copySelection()),
+            if (canPaste)
+              _lassoChip(Icons.content_paste_rounded, 'Paste',
+                  () => _canvasKey.currentState?.pasteSelection()),
+            _lassoChip(Icons.copy_all_rounded, 'Dup',
+                () => _canvasKey.currentState?.duplicateSelection()),
+            _lassoChip(Icons.palette_outlined, 'Color',
+                () => _canvasKey.currentState?.recolorSelection(_activeColorHex)),
+            _lassoChip(Icons.zoom_in_rounded, '+Size',
+                () => _canvasKey.currentState?.scaleSelection(1.15)),
+            _lassoChip(Icons.zoom_out_rounded, '-Size',
+                () => _canvasKey.currentState?.scaleSelection(0.87)),
+            _lassoChip(Icons.rotate_right_rounded, 'Rotate',
+                () => _canvasKey.currentState?.rotateSelection(0.26)),
+            _lassoChip(Icons.flip_to_front_rounded, 'Front',
+                () => _canvasKey.currentState?.bringSelectionToFront()),
+            _lassoChip(Icons.flip_to_back_rounded, 'Back',
+                () => _canvasKey.currentState?.sendSelectionToBack()),
+            _lassoChip(Icons.text_fields_rounded, 'To Font', () async {
+              await _canvasKey.currentState
+                  ?.convertSelectionToFont(_activeFontFamily);
+            }),
+            _lassoChip(
+                Icons.style_outlined, 'Make Card', _makeFlashcardFromSelection),
+            ActionChip(
+              visualDensity: VisualDensity.compact,
+              label: Text('Delete', style: TextStyle(color: tokens.danger)),
+              onPressed: () => _canvasKey.currentState?.deleteSelection(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _lassoChip(IconData icon, String label, VoidCallback onTap) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: ActionChip(
+        visualDensity: VisualDensity.compact,
+        avatar: Icon(icon, size: 15),
+        label: Text(label, style: const TextStyle(fontSize: 12)),
+        onPressed: onTap,
+      ),
+    );
+  }
+
+  Widget _buildAudioBar(InkwellColors tokens) {
+    return _floatingSurface(
+      tokens,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor:
+                    _isRecordingAudio ? tokens.danger : tokens.accent,
+                visualDensity: VisualDensity.compact,
+              ),
+              onPressed: _toggleAudioRecording,
+              icon: Icon(
+                _isRecordingAudio
+                    ? Icons.stop_rounded
+                    : Icons.fiber_manual_record_rounded,
+                size: 16,
+              ),
+              label: Text(_isRecordingAudio
+                  ? 'Stop (${_formatMs(_recordingElapsedMs)})'
+                  : 'Record Lecture'),
+            ),
+            if (_notebook.audioRecordings.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                onPressed:
+                    _isPlayingAudio ? _pausePlayback : () => _playRecording(),
+                icon: Icon(_isPlayingAudio
+                    ? Icons.pause_circle_filled_rounded
+                    : Icons.play_circle_filled_rounded),
+              ),
+              Text(
+                '${_formatMs(_audioPositionMs)} / ${_formatMs(_audioDurationMs > 0 ? _audioDurationMs : _notebook.audioRecordings.first.durationMs)}',
+                style: const TextStyle(fontSize: 12),
+              ),
+              const SizedBox(width: 6),
+              FilterChip(
+                visualDensity: VisualDensity.compact,
+                label: const Text('Karaoke Tap'),
+                selected: _karaokeSyncMode,
+                onSelected: (v) => setState(() => _karaokeSyncMode = v),
+              ),
+            ],
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              onPressed: () => setState(() => _showAudioBar = false),
+              icon: const Icon(Icons.close_rounded, size: 16),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRightPanel(InkwellColors tokens) {
+    final prevPage =
+        _activePageIndex > 0 ? _notebook.pages[_activePageIndex - 1] : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 8, 6),
+          padding: const EdgeInsets.fromLTRB(14, 12, 8, 8),
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                'Reference: Page ${refIndex + 1}',
-                style: const TextStyle(
+                'Outline & Study Cards',
+                style: TextStyle(
                   fontWeight: FontWeight.w700,
-                  fontSize: 13,
+                  color: tokens.textPrimary,
                 ),
               ),
+              const Spacer(),
               IconButton(
-                visualDensity: VisualDensity.compact,
-                tooltip: 'Close Dual-Page View',
-                onPressed: () => setState(() => _dualPageSplit = false),
+                onPressed: () => setState(() => _rightPanelOpen = false),
                 icon: const Icon(Icons.close_rounded, size: 18),
               ),
             ],
           ),
         ),
-        const Divider(height: 1),
+        Divider(height: 1, color: tokens.border),
         Expanded(
           child: ListView(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(14),
             children: [
-              if (refPage.textBlocks.isEmpty &&
-                  refPage.stickyNotes.isEmpty &&
-                  refPage.strokes.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.only(top: 32),
-                  child: Center(
-                    child: Text(
-                      'Reference page is blank',
-                      style: TextStyle(color: Colors.grey),
-                    ),
-                  ),
-                ),
-              for (final block in refPage.textBlocks)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Text(
-                    block.text,
-                    style: TextStyle(
-                      fontFamily: block.fontFamily,
-                      fontSize: 15,
-                    ),
-                  ),
-                ),
-              for (final sticky in refPage.stickyNotes)
+              Text('STUDY CARDS (${_notebook.flashcards.length})',
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: tokens.textMuted)),
+              const SizedBox(height: 8),
+              for (final c in _notebook.flashcards.take(5))
                 Container(
-                  margin: const EdgeInsets.only(bottom: 10),
+                  margin: const EdgeInsets.only(bottom: 8),
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: _colorFromHex(sticky.colorHex),
+                    color: tokens.bgApp,
                     borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: tokens.border),
                   ),
-                  child: Text(
-                    sticky.text,
-                    style: const TextStyle(
-                      fontFamily: 'PatrickHand',
-                      fontSize: 15,
-                      color: Color(0xFF1E293B),
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(c.front,
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w600, fontSize: 13)),
+                      const SizedBox(height: 2),
+                      Text(c.back,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              TextStyle(fontSize: 12, color: tokens.textMuted)),
+                    ],
                   ),
                 ),
-              if (refPage.strokes.isNotEmpty)
-                Text(
-                  '${refPage.strokes.length} handwritten stroke${refPage.strokes.length == 1 ? '' : 's'} on Page ${refIndex + 1}',
-                  style: const TextStyle(fontSize: 12, color: Colors.grey),
-                ),
+              if (prevPage != null) ...[
+                const SizedBox(height: 12),
+                Text('PREVIOUS PAGE REFERENCE',
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: tokens.textMuted)),
+                const SizedBox(height: 8),
+                for (final block in prevPage.textBlocks)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(block.text,
+                        style: TextStyle(
+                            fontFamily: block.fontFamily, fontSize: 13.5)),
+                  ),
+              ],
             ],
           ),
         ),
       ],
-    );
-  }
-
-  Widget _topIconButton({
-    required String tooltip,
-    required IconData icon,
-    required double iconSize,
-    required VoidCallback? onPressed,
-    Color? color,
-  }) {
-    return IconButton(
-      style: IconButton.styleFrom(
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        minimumSize: const Size(30, 32),
-        padding: const EdgeInsets.all(4),
-      ),
-      tooltip: tooltip,
-      onPressed: onPressed,
-      icon: Icon(icon, size: iconSize, color: color),
-    );
-  }
-
-  Widget _toolButton({
-    required CanvasToolMode mode,
-    required IconData icon,
-    required String tooltip,
-  }) {
-    final isSelected = _toolMode == mode;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: () => setState(() {
-          if (isSelected &&
-              (mode == CanvasToolMode.pen ||
-                  mode == CanvasToolMode.pencil ||
-                  mode == CanvasToolMode.highlighter ||
-                  mode == CanvasToolMode.shape)) {
-            _showToolInspector = !_showToolInspector;
-          } else {
-            _toolMode = mode;
-            if (mode != CanvasToolMode.pen &&
-                mode != CanvasToolMode.pencil &&
-                mode != CanvasToolMode.highlighter &&
-                mode != CanvasToolMode.shape) {
-              _showToolInspector = false;
-            }
-          }
-        }),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          padding: const EdgeInsets.all(7),
-          decoration: BoxDecoration(
-            gradient: isSelected
-                ? const LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [Color(0xFF3B82F6), Color(0xFF7C3AED)],
-                  )
-                : null,
-            borderRadius: BorderRadius.circular(16),
-            boxShadow: isSelected
-                ? [
-                    BoxShadow(
-                      color: const Color(0xFF4F46E5).withValues(alpha: 0.30),
-                      blurRadius: 6,
-                      offset: const Offset(0, 2),
-                    ),
-                  ]
-                : null,
-          ),
-          child: Icon(
-            icon,
-            size: 18,
-            color: isSelected
-                ? Colors.white
-                : (isDark ? Colors.white70 : const Color(0xFF334155)),
-          ),
-        ),
-      ),
     );
   }
 }

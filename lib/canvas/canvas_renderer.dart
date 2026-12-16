@@ -3,6 +3,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import '../models/notebook_models.dart';
+import '../theme/inkwell_theme.dart';
+import 'paper_pattern_painter.dart';
 import 'stroke_tile_cache.dart';
 
 /// Multi-layer canvas renderer.
@@ -59,6 +61,9 @@ class CanvasRenderer extends CustomPainter {
   final ui.Offset? laserPoint;
   final List<ui.Offset> laserTrail;
   final ui.Offset? hoverPoint;
+  final double hoverBrushRadius;
+  final ui.Path? activeFilledPath;
+  final Color? activeFilledColor;
 
   CanvasRenderer({
     required this.paperConfig,
@@ -89,6 +94,9 @@ class CanvasRenderer extends CustomPainter {
     this.laserPoint,
     this.laserTrail = const [],
     this.hoverPoint,
+    this.hoverBrushRadius = 2.5,
+    this.activeFilledPath,
+    this.activeFilledColor,
   });
 
   @override
@@ -164,6 +172,21 @@ class CanvasRenderer extends CustomPainter {
     _drawStickers(canvas);
 
     // ---- Layer 3: Incremental active stroke ----
+    if (activeFilledPath != null && activeFilledColor != null) {
+      canvas.drawPath(
+        activeFilledPath!,
+        Paint()
+          ..color = activeFilledColor!.withValues(alpha: 0.24)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawPath(
+        activeFilledPath!,
+        Paint()
+          ..color = activeFilledColor!
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = hoverBrushRadius * 2.0,
+      );
+    }
     if (vertices != null) {
       final activePaint =
           activeIsTilted && grainPaint != null ? grainPaint : solidPaint;
@@ -258,12 +281,21 @@ class CanvasRenderer extends CustomPainter {
     }
 
     if (hover != null) {
+      final r = math.max(hoverBrushRadius, 2.0);
       canvas.drawCircle(
         hover,
-        3.0 / zoom,
+        r,
         Paint()
-          ..color = const Color(0xFF2563EB).withValues(alpha: 0.6)
+          ..color = const Color(0xFF3D5AFE).withValues(alpha: 0.14)
           ..style = PaintingStyle.fill,
+      );
+      canvas.drawCircle(
+        hover,
+        r,
+        Paint()
+          ..color = const Color(0xFF3D5AFE).withValues(alpha: 0.72)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2 / zoom,
       );
     }
 
@@ -373,61 +405,47 @@ class CanvasRenderer extends CustomPainter {
   }
 
   void _drawPaperPattern(Canvas canvas, ui.Rect visibleWorld) {
-    if (paperConfig.style == PaperStyle.blank) return;
-
-    final linePaint = Paint()
-      ..color = const Color(0xFFE2E8F0)
-      ..strokeWidth = 0.85 / zoom;
-
-    final spacing = paperConfig.spacing;
-    final startX = (visibleWorld.left / spacing).floor() * spacing;
-    final startY = (visibleWorld.top / spacing).floor() * spacing;
-
-    if (paperConfig.style == PaperStyle.dotted) {
-      final dotPaint = Paint()..color = const Color(0xFFCBD5E1);
-      final r = 1.25 / zoom;
-      for (double x = startX; x <= visibleWorld.right; x += spacing) {
-        for (double y = startY; y <= visibleWorld.bottom; y += spacing) {
-          canvas.drawCircle(ui.Offset(x, y), r, dotPaint);
-        }
-      }
-      return;
-    }
-
-    for (double y = startY; y <= visibleWorld.bottom; y += spacing) {
-      canvas.drawLine(
-        ui.Offset(visibleWorld.left, y),
-        ui.Offset(visibleWorld.right, y),
-        linePaint,
-      );
-    }
-
-    if (paperConfig.style == PaperStyle.grid) {
-      for (double x = startX; x <= visibleWorld.right; x += spacing) {
-        canvas.drawLine(
-          ui.Offset(x, visibleWorld.top),
-          ui.Offset(x, visibleWorld.bottom),
-          linePaint,
-        );
-      }
-    }
+    drawPaperPattern(canvas, visibleWorld, paperConfig, zoom: zoom);
   }
 
   void _drawTextBlocks(Canvas canvas) {
     for (final block in textBlocks) {
       if (block.text.isEmpty) continue;
+      final align = switch (block.textAlign) {
+        'center' => TextAlign.center,
+        'right' => TextAlign.right,
+        _ => TextAlign.left,
+      };
+      final formattedText = switch (block.listType) {
+        'bullet' => block.text
+            .split('\n')
+            .map((l) => l.trim().isEmpty || l.trimLeft().startsWith('•')
+                ? l
+                : '• $l')
+            .join('\n'),
+        'checkbox' => block.text
+            .split('\n')
+            .map((l) => l.trim().isEmpty ||
+                    l.trimLeft().startsWith('☐') ||
+                    l.trimLeft().startsWith('☑')
+                ? l
+                : '☐ $l')
+            .join('\n'),
+        _ => block.text,
+      };
       final painter = TextPainter(
         text: TextSpan(
-          text: block.text,
+          text: formattedText,
           style: TextStyle(
             fontFamily: block.fontFamily,
             fontSize: block.fontSize,
             color: _parseBg(block.colorHex),
-            height: 1.25,
+            height: 1.32,
           ),
         ),
+        textAlign: align,
         textDirection: TextDirection.ltr,
-      )..layout();
+      )..layout(maxWidth: 460);
       painter.paint(canvas, ui.Offset(block.x, block.y));
     }
   }
@@ -449,11 +467,18 @@ class CanvasRenderer extends CustomPainter {
   void _drawCanvasImages(Canvas canvas) {
     for (final item in images) {
       final dest = ui.Rect.fromLTWH(item.x, item.y, item.width, item.height);
+      final center = dest.center;
+      canvas.save();
+      if (item.rotationRad.abs() > 0.001) {
+        canvas.translate(center.dx, center.dy);
+        canvas.rotate(item.rotationRad);
+        canvas.translate(-center.dx, -center.dy);
+      }
       final rrect = RRect.fromRectAndRadius(dest, const Radius.circular(8));
       canvas.drawRRect(
         rrect.shift(const ui.Offset(0, 3)),
         Paint()
-          ..color = const Color(0x22000000)
+          ..color = Color(0x22000000).withValues(alpha: 0.14 * item.opacity)
           ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
       );
       final img = decodedImages[item.id];
@@ -464,12 +489,22 @@ class CanvasRenderer extends CustomPainter {
           img,
           ui.Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
           dest,
-          Paint()..filterQuality = FilterQuality.medium,
+          Paint()
+            ..filterQuality = FilterQuality.medium
+            ..color = Color.fromRGBO(255, 255, 255, item.opacity.clamp(0.1, 1.0)),
         );
         canvas.restore();
       } else {
         canvas.drawRRect(rrect, Paint()..color = const Color(0xFFE2E8F0));
       }
+      if (item.locked) {
+        canvas.drawCircle(
+          ui.Offset(dest.right - 14, dest.top + 14),
+          10,
+          Paint()..color = InkwellColors.light.accent.withValues(alpha: 0.85),
+        );
+      }
+      canvas.restore();
     }
   }
 
@@ -541,6 +576,8 @@ class CanvasRenderer extends CustomPainter {
         oldDelegate.overlayRevision != overlayRevision ||
         oldDelegate.activeVertices != activeVertices ||
         oldDelegate.activeIsTilted != activeIsTilted ||
+        oldDelegate.activeFilledPath != activeFilledPath ||
+        oldDelegate.activeFilledColor != activeFilledColor ||
         oldDelegate.eraserCursorWorld != eraserCursorWorld ||
         oldDelegate.eraserRadius != eraserRadius ||
         oldDelegate.lassoPath != lassoPath ||
@@ -550,6 +587,7 @@ class CanvasRenderer extends CustomPainter {
         oldDelegate.rulerAngleRad != rulerAngleRad ||
         oldDelegate.laserPoint != laserPoint ||
         oldDelegate.laserTrail.length != laserTrail.length ||
-        oldDelegate.hoverPoint != hoverPoint;
+        oldDelegate.hoverPoint != hoverPoint ||
+        oldDelegate.hoverBrushRadius != hoverBrushRadius;
   }
 }

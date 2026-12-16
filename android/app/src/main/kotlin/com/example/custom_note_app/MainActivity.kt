@@ -3,8 +3,10 @@ package com.example.custom_note_app
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaPlayer
 import android.media.MediaRecorder
@@ -127,6 +129,24 @@ class MainActivity : FlutterActivity() {
                             )
                         )
                     }
+                    "imagesToPdf" -> {
+                        val imagePaths = call.argument<List<String>>("imagePaths")
+                        val outPath = call.argument<String>("outputPath")
+                        if (imagePaths == null || outPath == null) {
+                            result.error("ARG_ERROR", "Missing imagePaths or outputPath", null)
+                            return@setMethodCallHandler
+                        }
+                        Thread {
+                            try {
+                                createPdfFromImages(imagePaths, outPath)
+                                runOnUiThread { result.success(outPath) }
+                            } catch (e: Exception) {
+                                runOnUiThread {
+                                    result.error("PDF_EXPORT_ERR", e.message, null)
+                                }
+                            }
+                        }.start()
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -214,6 +234,31 @@ class MainActivity : FlutterActivity() {
             pfd.close()
         }
         return paths
+    }
+
+    private fun createPdfFromImages(imagePaths: List<String>, outputPath: String) {
+        val doc = PdfDocument()
+        try {
+            for ((index, imgPath) in imagePaths.withIndex()) {
+                val bmp = BitmapFactory.decodeFile(imgPath) ?: continue
+                val pageInfo = PdfDocument.PageInfo.Builder(
+                    bmp.width.coerceAtLeast(100),
+                    bmp.height.coerceAtLeast(100),
+                    index + 1
+                ).create()
+                val page = doc.startPage(pageInfo)
+                page.canvas.drawBitmap(bmp, 0f, 0f, null)
+                doc.finishPage(page)
+                bmp.recycle()
+            }
+            val outFile = File(outputPath)
+            outFile.parentFile?.mkdirs()
+            FileOutputStream(outFile).use { fos ->
+                doc.writeTo(fos)
+            }
+        } finally {
+            doc.close()
+        }
     }
 
     override fun onDestroy() {

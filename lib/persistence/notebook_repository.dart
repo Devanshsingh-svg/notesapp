@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
@@ -39,7 +41,11 @@ class NotebookRepository {
             is_favorite INTEGER DEFAULT 0,
             trashed_at TEXT,
             passcode TEXT,
-            cover_color_hex TEXT DEFAULT '#2563EB'
+            cover_color_hex TEXT DEFAULT '#3D5AFE',
+            cover_pattern TEXT DEFAULT 'gradient',
+            page_size TEXT DEFAULT 'A4',
+            is_landscape INTEGER DEFAULT 0,
+            sort_order INTEGER DEFAULT 0
           );
         ''');
         await db.execute('''
@@ -65,6 +71,8 @@ class NotebookRepository {
             tool_type TEXT NOT NULL,
             timestamp REAL NOT NULL,
             audio_offset_ms INTEGER,
+            opacity REAL DEFAULT 1.0,
+            is_filled INTEGER DEFAULT 0,
             FOREIGN KEY(page_id) REFERENCES pages(id)
           );
         ''');
@@ -92,6 +100,8 @@ class NotebookRepository {
             font_family TEXT NOT NULL,
             font_size REAL NOT NULL,
             color_hex TEXT NOT NULL,
+            text_align TEXT DEFAULT 'left',
+            list_type TEXT DEFAULT 'none',
             FOREIGN KEY(page_id) REFERENCES pages(id)
           );
         ''');
@@ -128,6 +138,9 @@ class NotebookRepository {
             y REAL NOT NULL,
             width REAL NOT NULL,
             height REAL NOT NULL,
+            rotation_rad REAL DEFAULT 0.0,
+            opacity REAL DEFAULT 1.0,
+            locked INTEGER DEFAULT 0,
             FOREIGN KEY(page_id) REFERENCES pages(id)
           );
         ''');
@@ -149,6 +162,10 @@ class NotebookRepository {
             back TEXT NOT NULL,
             box INTEGER DEFAULT 0,
             last_reviewed TEXT,
+            ease_factor REAL DEFAULT 2.5,
+            interval_days INTEGER DEFAULT 0,
+            repetitions INTEGER DEFAULT 0,
+            next_review TEXT,
             FOREIGN KEY(notebook_id) REFERENCES notebooks(id)
           );
         ''');
@@ -250,9 +267,24 @@ class NotebookRepository {
         await _ensureColumn(db, 'notebooks', 'is_favorite', 'INTEGER DEFAULT 0');
         await _ensureColumn(db, 'notebooks', 'trashed_at', 'TEXT');
         await _ensureColumn(db, 'notebooks', 'passcode', 'TEXT');
-        await _ensureColumn(db, 'notebooks', 'cover_color_hex', "TEXT DEFAULT '#2563EB'");
+        await _ensureColumn(db, 'notebooks', 'cover_color_hex', "TEXT DEFAULT '#3D5AFE'");
+        await _ensureColumn(db, 'notebooks', 'cover_pattern', "TEXT DEFAULT 'gradient'");
+        await _ensureColumn(db, 'notebooks', 'page_size', "TEXT DEFAULT 'A4'");
+        await _ensureColumn(db, 'notebooks', 'is_landscape', 'INTEGER DEFAULT 0');
+        await _ensureColumn(db, 'notebooks', 'sort_order', 'INTEGER DEFAULT 0');
         await _ensureColumn(db, 'pages', 'background_image_path', 'TEXT');
         await _ensureColumn(db, 'strokes', 'audio_offset_ms', 'INTEGER');
+        await _ensureColumn(db, 'strokes', 'opacity', 'REAL DEFAULT 1.0');
+        await _ensureColumn(db, 'strokes', 'is_filled', 'INTEGER DEFAULT 0');
+        await _ensureColumn(db, 'text_blocks', 'text_align', "TEXT DEFAULT 'left'");
+        await _ensureColumn(db, 'text_blocks', 'list_type', "TEXT DEFAULT 'none'");
+        await _ensureColumn(db, 'canvas_images', 'rotation_rad', 'REAL DEFAULT 0.0');
+        await _ensureColumn(db, 'canvas_images', 'opacity', 'REAL DEFAULT 1.0');
+        await _ensureColumn(db, 'canvas_images', 'locked', 'INTEGER DEFAULT 0');
+        await _ensureColumn(db, 'flashcards', 'ease_factor', 'REAL DEFAULT 2.5');
+        await _ensureColumn(db, 'flashcards', 'interval_days', 'INTEGER DEFAULT 0');
+        await _ensureColumn(db, 'flashcards', 'repetitions', 'INTEGER DEFAULT 0');
+        await _ensureColumn(db, 'flashcards', 'next_review', 'TEXT');
         await _ensureIndexes(db);
       },
     );
@@ -337,12 +369,89 @@ class NotebookRepository {
       SELECT n.id, n.title, n.creation_date, n.modification_date,
              n.folder_id, n.is_trashed, COALESCE(n.is_favorite, 0) AS is_favorite,
              n.trashed_at, n.passcode, n.cover_color_hex,
+             COALESCE(n.cover_pattern, 'gradient') AS cover_pattern,
+             COALESCE(n.page_size, 'A4') AS page_size,
+             COALESCE(n.is_landscape, 0) AS is_landscape,
+             COALESCE(n.sort_order, 0) AS sort_order,
              (SELECT COUNT(*) FROM pages p WHERE p.notebook_id = n.id) AS page_count
       FROM notebooks n
       ${includeTrashed ? '' : 'WHERE COALESCE(n.is_trashed, 0) = 0'}
       ORDER BY n.modification_date DESC
     ''');
     return rows;
+  }
+
+  Future<void> setNotebookManualOrder(List<String> orderedIds) async {
+    final db = await _database;
+    final batch = db.batch();
+    for (var i = 0; i < orderedIds.length; i++) {
+      batch.update(
+        'notebooks',
+        {'sort_order': i},
+        where: 'id = ?',
+        whereArgs: [orderedIds[i]],
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<List<Map<String, dynamic>>> listFlashcardDecks() async {
+    final db = await _database;
+    final nowIso = DateTime.now().toIso8601String();
+    final rows = await db.rawQuery('''
+      SELECT n.id AS notebook_id, n.title, n.cover_color_hex,
+             COALESCE(n.cover_pattern, 'gradient') AS cover_pattern,
+             COUNT(f.id) AS card_count,
+             SUM(CASE WHEN f.next_review IS NULL OR f.next_review <= ? THEN 1 ELSE 0 END) AS due_count
+      FROM notebooks n
+      LEFT JOIN flashcards f ON f.notebook_id = n.id
+      WHERE COALESCE(n.is_trashed, 0) = 0
+      GROUP BY n.id
+      HAVING card_count > 0
+      ORDER BY due_count DESC, n.modification_date DESC
+    ''', [nowIso]);
+    return rows;
+  }
+
+  Future<void> saveFlashcards(String notebookId, List<FlashcardItem> cards) async {
+    final db = await _database;
+    await db.transaction((txn) async {
+      await txn.delete('flashcards', where: 'notebook_id = ?', whereArgs: [notebookId]);
+      for (final card in cards) {
+        await txn.insert('flashcards', {
+          'id': card.id,
+          'notebook_id': notebookId,
+          'front': card.front,
+          'back': card.back,
+          'box': card.box,
+          'last_reviewed': card.lastReviewed?.toIso8601String(),
+          'ease_factor': card.easeFactor,
+          'interval_days': card.intervalDays,
+          'repetitions': card.repetitions,
+          'next_review': card.nextReview?.toIso8601String(),
+        });
+      }
+    });
+  }
+
+  Future<Map<String, int>> estimateStorageStats() async {
+    final db = await _database;
+    int dbBytes = 0;
+    try {
+      final f = File(db.path);
+      if (await f.exists()) {
+        dbBytes = await f.length();
+      }
+    } catch (_) {}
+    final nbRows = await db.rawQuery('SELECT COUNT(*) AS c FROM notebooks');
+    final pgRows = await db.rawQuery('SELECT COUNT(*) AS c FROM pages');
+    final stRows = await db.rawQuery('SELECT COUNT(*) AS c FROM strokes');
+    return {
+      'dbBytes': dbBytes,
+      'notebooks': (nbRows.first['c'] as num?)?.toInt() ?? 0,
+      'pages': (pgRows.first['c'] as num?)?.toInt() ?? 0,
+      'strokes': (stRows.first['c'] as num?)?.toInt() ?? 0,
+    };
   }
 
   Future<void> setNotebookFavorite(String notebookId, bool isFavorite) async {
@@ -410,6 +519,10 @@ class NotebookRepository {
           'trashed_at': notebook.trashedAt?.toIso8601String(),
           'passcode': notebook.passcode,
           'cover_color_hex': notebook.coverColorHex,
+          'cover_pattern': notebook.coverPattern,
+          'page_size': notebook.pageSize,
+          'is_landscape': notebook.isLandscape ? 1 : 0,
+          'sort_order': notebook.sortOrder,
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
@@ -463,6 +576,10 @@ class NotebookRepository {
           'back': card.back,
           'box': card.box,
           'last_reviewed': card.lastReviewed?.toIso8601String(),
+          'ease_factor': card.easeFactor,
+          'interval_days': card.intervalDays,
+          'repetitions': card.repetitions,
+          'next_review': card.nextReview?.toIso8601String(),
         });
       }
     });
@@ -502,7 +619,11 @@ class NotebookRepository {
       isFavorite: (row['is_favorite'] as int? ?? 0) == 1,
       trashedAt: DateTime.tryParse(row['trashed_at'] as String? ?? ''),
       passcode: row['passcode'] as String?,
-      coverColorHex: row['cover_color_hex'] as String? ?? '#2563EB',
+      coverColorHex: row['cover_color_hex'] as String? ?? '#3D5AFE',
+      coverPattern: row['cover_pattern'] as String? ?? 'gradient',
+      pageSize: row['page_size'] as String? ?? 'A4',
+      isLandscape: (row['is_landscape'] as int? ?? 0) == 1,
+      sortOrder: (row['sort_order'] as num?)?.toInt() ?? 0,
       pages: pages,
       audioRecordings: audioRows
           .map((r) => AudioRecordingMeta(
@@ -521,6 +642,11 @@ class NotebookRepository {
                 box: (r['box'] as num?)?.toInt() ?? 0,
                 lastReviewed:
                     DateTime.tryParse(r['last_reviewed'] as String? ?? ''),
+                easeFactor: (r['ease_factor'] as num?)?.toDouble() ?? 2.5,
+                intervalDays: (r['interval_days'] as num?)?.toInt() ?? 0,
+                repetitions: (r['repetitions'] as num?)?.toInt() ?? 0,
+                nextReview:
+                    DateTime.tryParse(r['next_review'] as String? ?? ''),
               ))
           .toList(),
     );
@@ -554,15 +680,35 @@ class NotebookRepository {
     final map = <String, String>{
       for (final r in rows) r['key'] as String: r['value'] as String,
     };
+    final favRaw = map['favorite_pen_ids'];
+    final recentRaw = map['recent_color_hexes'];
     return AppSettings(
       darkMode: map['dark_mode'] == '1',
-      accentColorHex: map['accent_color'] ?? '#2563EB',
+      accentColorHex: map['accent_color'] ?? '#3D5AFE',
       languageCode: map['language_code'] ?? 'en',
       quickNotePaperStyle: PaperStyle.values.firstWhere(
         (s) => s.name == map['quick_paper_style'],
         orElse: () => PaperStyle.grid,
       ),
-      quickNoteBgHex: map['quick_paper_bg'] ?? '#FFFDF9',
+      quickNoteBgHex: map['quick_paper_bg'] ?? '#FBF7EF',
+      pencilOnlyMode: map['pencil_only_mode'] == '1',
+      doubleTapEraser: map['double_tap_eraser'] != '0',
+      stabilizerStrength:
+          double.tryParse(map['stabilizer_strength'] ?? '') ?? 0.35,
+      leftHanded: map['left_handed'] == '1',
+      palmRejectionLevel: int.tryParse(map['palm_rejection_level'] ?? '') ?? 1,
+      horizontalPaging: map['horizontal_paging'] == '1',
+      writingSoundEnabled: map['writing_sound_enabled'] == '1',
+      writingSoundVolume:
+          double.tryParse(map['writing_sound_volume'] ?? '') ?? 0.5,
+      favoritePenIds: (favRaw != null && favRaw.isNotEmpty)
+          ? favRaw.split(',').where((e) => e.isNotEmpty).toList()
+          : null,
+      recentColorHexes: (recentRaw != null && recentRaw.isNotEmpty)
+          ? recentRaw.split(',').where((e) => e.isNotEmpty).toList()
+          : null,
+      studyStreakDays: int.tryParse(map['study_streak_days'] ?? '') ?? 0,
+      lastStudyDateIso: map['last_study_date_iso'],
     );
   }
 
@@ -575,6 +721,18 @@ class NotebookRepository {
       'language_code': settings.languageCode,
       'quick_paper_style': settings.quickNotePaperStyle.name,
       'quick_paper_bg': settings.quickNoteBgHex,
+      'pencil_only_mode': settings.pencilOnlyMode ? '1' : '0',
+      'double_tap_eraser': settings.doubleTapEraser ? '1' : '0',
+      'stabilizer_strength': settings.stabilizerStrength.toStringAsFixed(2),
+      'left_handed': settings.leftHanded ? '1' : '0',
+      'palm_rejection_level': settings.palmRejectionLevel.toString(),
+      'horizontal_paging': settings.horizontalPaging ? '1' : '0',
+      'writing_sound_enabled': settings.writingSoundEnabled ? '1' : '0',
+      'writing_sound_volume': settings.writingSoundVolume.toStringAsFixed(2),
+      'favorite_pen_ids': settings.favoritePenIds.join(','),
+      'recent_color_hexes': settings.recentColorHexes.join(','),
+      'study_streak_days': settings.studyStreakDays.toString(),
+      'last_study_date_iso': settings.lastStudyDateIso ?? '',
     };
     for (final e in pairs.entries) {
       batch.insert(
@@ -634,6 +792,8 @@ class NotebookRepository {
           'tool_type': stroke.toolType,
           'timestamp': stroke.timestamp,
           'audio_offset_ms': stroke.audioOffsetMs,
+          'opacity': stroke.opacity,
+          'is_filled': stroke.isFilled ? 1 : 0,
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
@@ -668,6 +828,8 @@ class NotebookRepository {
           'font_family': block.fontFamily,
           'font_size': block.fontSize,
           'color_hex': block.colorHex,
+          'text_align': block.textAlign,
+          'list_type': block.listType,
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
@@ -716,6 +878,9 @@ class NotebookRepository {
           'y': img.y,
           'width': img.width,
           'height': img.height,
+          'rotation_rad': img.rotationRad,
+          'opacity': img.opacity,
+          'locked': img.locked ? 1 : 0,
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
@@ -791,6 +956,8 @@ class NotebookRepository {
         toolType: row['tool_type'] as String,
         timestamp: (row['timestamp'] as num).toDouble(),
         audioOffsetMs: (row['audio_offset_ms'] as num?)?.toInt(),
+        opacity: (row['opacity'] as num?)?.toDouble() ?? 1.0,
+        isFilled: (row['is_filled'] as int? ?? 0) == 1,
       ));
     }
     return strokes;
@@ -807,6 +974,8 @@ class NotebookRepository {
               fontFamily: r['font_family'] as String,
               fontSize: (r['font_size'] as num).toDouble(),
               colorHex: r['color_hex'] as String,
+              textAlign: r['text_align'] as String? ?? 'left',
+              listType: r['list_type'] as String? ?? 'none',
             ))
         .toList();
   }
@@ -853,6 +1022,9 @@ class NotebookRepository {
               y: (r['y'] as num).toDouble(),
               width: (r['width'] as num).toDouble(),
               height: (r['height'] as num).toDouble(),
+              rotationRad: (r['rotation_rad'] as num?)?.toDouble() ?? 0.0,
+              opacity: (r['opacity'] as num?)?.toDouble() ?? 1.0,
+              locked: (r['locked'] as int? ?? 0) == 1,
             ))
         .toList();
   }

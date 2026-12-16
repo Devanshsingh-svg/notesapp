@@ -59,4 +59,12 @@ class NativeMediaService {
       durationMs: (res?['durationMs'] as int?) ?? 0,
     );
   }
+
+  Future<String> imagesToPdf(List<String> imagePaths, String outputPath) async {
+    final res = await _channel.invokeMethod<String>(
+      'imagesToPdf',
+      {'imagePaths': imagePaths, 'outputPath': outputPath},
+    );
+    return res ?? outputPath;
+  }
 }

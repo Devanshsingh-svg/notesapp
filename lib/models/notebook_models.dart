@@ -3,9 +3,21 @@ import 'dart:ui';
 
 enum PaperStyle {
   blank('Blank'),
-  lined('Lined'),
-  grid('Grid'),
-  dotted('Dotted');
+  narrowLined('Narrow Lines'),
+  lined('College Lined'),
+  wideLined('Wide Lines'),
+  grid('Grid (5mm)'),
+  largeGrid('Large Grid'),
+  dotted('Dot Grid'),
+  isometricDots('Isometric Dots'),
+  cornell('Cornell Notes'),
+  meetingNotes('Meeting Notes'),
+  todoChecklist('To-Do Checklist'),
+  dailyPlanner('Daily Planner'),
+  weeklyPlanner('Weekly Planner'),
+  monthlyCalendar('Monthly Calendar'),
+  musicStaff('Music Staff'),
+  storyboard('Storyboard');
 
   final String label;
   const PaperStyle(this.label);
@@ -102,6 +114,8 @@ class Stroke {
   final String toolType;
   final double timestamp;
   final int? audioOffsetMs;
+  final double opacity;
+  final bool isFilled;
   late final Rect bounds;
   late final bool hasTiltShading;
 
@@ -113,6 +127,8 @@ class Stroke {
     required this.toolType,
     required this.timestamp,
     this.audioOffsetMs,
+    this.opacity = 1.0,
+    this.isFilled = false,
   }) {
     bounds = _computeBounds();
     hasTiltShading =
@@ -153,6 +169,8 @@ class Stroke {
         toolType: toolType,
         timestamp: timestamp,
         audioOffsetMs: audioOffsetMs,
+        opacity: opacity,
+        isFilled: isFilled,
       );
 
   Stroke translated(Offset delta, {String? newId}) => Stroke(
@@ -172,6 +190,8 @@ class Stroke {
         toolType: toolType,
         timestamp: timestamp,
         audioOffsetMs: audioOffsetMs,
+        opacity: opacity,
+        isFilled: isFilled,
       );
 
   Map<String, dynamic> toJson() => {
@@ -182,6 +202,8 @@ class Stroke {
         'toolType': toolType,
         'timestamp': timestamp,
         if (audioOffsetMs != null) 'audioOffsetMs': audioOffsetMs,
+        'opacity': opacity,
+        'isFilled': isFilled,
       };
 
   factory Stroke.fromJson(Map<String, dynamic> json) => Stroke(
@@ -194,6 +216,8 @@ class Stroke {
         toolType: json['toolType'] as String? ?? 'pen',
         timestamp: (json['timestamp'] as num?)?.toDouble() ?? 0.0,
         audioOffsetMs: (json['audioOffsetMs'] as num?)?.toInt(),
+        opacity: (json['opacity'] as num?)?.toDouble() ?? 1.0,
+        isFilled: json['isFilled'] as bool? ?? false,
       );
 }
 
@@ -205,15 +229,19 @@ class TextNoteBlock {
   String fontFamily;
   double fontSize;
   String colorHex;
+  String textAlign; // 'left', 'center', 'right'
+  String listType; // 'none', 'bullet', 'checkbox'
 
   TextNoteBlock({
     required this.id,
     required this.text,
     required this.x,
     required this.y,
-    this.fontFamily = 'sans-serif',
+    this.fontFamily = 'Inter',
     this.fontSize = 20.0,
-    this.colorHex = '#111827',
+    this.colorHex = '#1F2328',
+    this.textAlign = 'left',
+    this.listType = 'none',
   });
 
   TextNoteBlock cloneWithNewId(String newId) => TextNoteBlock(
@@ -224,6 +252,8 @@ class TextNoteBlock {
         fontFamily: fontFamily,
         fontSize: fontSize,
         colorHex: colorHex,
+        textAlign: textAlign,
+        listType: listType,
       );
 
   Map<String, dynamic> toJson() => {
@@ -234,6 +264,8 @@ class TextNoteBlock {
         'fontFamily': fontFamily,
         'fontSize': fontSize,
         'colorHex': colorHex,
+        'textAlign': textAlign,
+        'listType': listType,
       };
 
   factory TextNoteBlock.fromJson(Map<String, dynamic> json) => TextNoteBlock(
@@ -241,9 +273,11 @@ class TextNoteBlock {
         text: json['text'] as String? ?? '',
         x: (json['x'] as num?)?.toDouble() ?? 0.0,
         y: (json['y'] as num?)?.toDouble() ?? 0.0,
-        fontFamily: json['fontFamily'] as String? ?? 'sans-serif',
+        fontFamily: json['fontFamily'] as String? ?? 'Inter',
         fontSize: (json['fontSize'] as num?)?.toDouble() ?? 20.0,
-        colorHex: json['colorHex'] as String? ?? '#111827',
+        colorHex: json['colorHex'] as String? ?? '#1F2328',
+        textAlign: json['textAlign'] as String? ?? 'left',
+        listType: json['listType'] as String? ?? 'none',
       );
 }
 
@@ -344,6 +378,9 @@ class CanvasImageItem {
   double y;
   double width;
   double height;
+  double rotationRad;
+  double opacity;
+  bool locked;
 
   CanvasImageItem({
     required this.id,
@@ -352,6 +389,9 @@ class CanvasImageItem {
     required this.y,
     this.width = 240.0,
     this.height = 180.0,
+    this.rotationRad = 0.0,
+    this.opacity = 1.0,
+    this.locked = false,
   });
 
   CanvasImageItem cloneWithNewId(String newId) => CanvasImageItem(
@@ -361,6 +401,9 @@ class CanvasImageItem {
         y: y,
         width: width,
         height: height,
+        rotationRad: rotationRad,
+        opacity: opacity,
+        locked: locked,
       );
 
   Map<String, dynamic> toJson() => {
@@ -370,6 +413,9 @@ class CanvasImageItem {
         'y': y,
         'width': width,
         'height': height,
+        'rotationRad': rotationRad,
+        'opacity': opacity,
+        'locked': locked,
       };
 
   factory CanvasImageItem.fromJson(Map<String, dynamic> json) =>
@@ -380,6 +426,9 @@ class CanvasImageItem {
         y: (json['y'] as num?)?.toDouble() ?? 0.0,
         width: (json['width'] as num?)?.toDouble() ?? 240.0,
         height: (json['height'] as num?)?.toDouble() ?? 180.0,
+        rotationRad: (json['rotationRad'] as num?)?.toDouble() ?? 0.0,
+        opacity: (json['opacity'] as num?)?.toDouble() ?? 1.0,
+        locked: json['locked'] as bool? ?? false,
       );
 }
 
@@ -419,6 +468,10 @@ class FlashcardItem {
   String back;
   int box;
   DateTime? lastReviewed;
+  double easeFactor;
+  int intervalDays;
+  int repetitions;
+  DateTime? nextReview;
 
   FlashcardItem({
     required this.id,
@@ -426,7 +479,49 @@ class FlashcardItem {
     required this.back,
     this.box = 0,
     this.lastReviewed,
+    this.easeFactor = 2.5,
+    this.intervalDays = 0,
+    this.repetitions = 0,
+    this.nextReview,
   });
+
+  bool get isDue => nextReview == null || !DateTime.now().isBefore(nextReview!);
+
+  /// Applies SM-2 spaced-repetition update for rating:
+  /// 0 = Again, 1 = Hard, 2 = Good, 3 = Easy.
+  void applySm2Rating(int rating, {DateTime? now}) {
+    final ts = now ?? DateTime.now();
+    lastReviewed = ts;
+    final q = switch (rating) {
+      0 => 1,
+      1 => 3,
+      2 => 4,
+      _ => 5,
+    };
+
+    if (q < 3) {
+      repetitions = 0;
+      intervalDays = 1;
+      box = 0;
+    } else {
+      if (repetitions == 0) {
+        intervalDays = rating == 3 ? 4 : 1;
+      } else if (repetitions == 1) {
+        intervalDays = rating == 3 ? 8 : 6;
+      } else {
+        final mult = rating == 1 ? 0.85 : (rating == 3 ? 1.3 : 1.0);
+        intervalDays = (intervalDays * easeFactor * mult).round().clamp(1, 3650);
+      }
+      repetitions += 1;
+      box = (repetitions).clamp(0, 5);
+    }
+
+    final nextEase = easeFactor + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02));
+    easeFactor = nextEase.clamp(1.3, 3.0);
+    nextReview = rating == 0
+        ? ts.add(const Duration(minutes: 10))
+        : ts.add(Duration(days: intervalDays));
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -435,6 +530,10 @@ class FlashcardItem {
         'box': box,
         if (lastReviewed != null)
           'lastReviewed': lastReviewed!.toIso8601String(),
+        'easeFactor': easeFactor,
+        'intervalDays': intervalDays,
+        'repetitions': repetitions,
+        if (nextReview != null) 'nextReview': nextReview!.toIso8601String(),
       };
 
   factory FlashcardItem.fromJson(Map<String, dynamic> json) => FlashcardItem(
@@ -444,6 +543,10 @@ class FlashcardItem {
         box: (json['box'] as num?)?.toInt() ?? 0,
         lastReviewed:
             DateTime.tryParse(json['lastReviewed'] as String? ?? ''),
+        easeFactor: (json['easeFactor'] as num?)?.toDouble() ?? 2.5,
+        intervalDays: (json['intervalDays'] as num?)?.toInt() ?? 0,
+        repetitions: (json['repetitions'] as num?)?.toInt() ?? 0,
+        nextReview: DateTime.tryParse(json['nextReview'] as String? ?? ''),
       );
 }
 
@@ -456,7 +559,7 @@ class NoteFolder {
   NoteFolder({
     required this.id,
     required this.name,
-    this.colorHex = '#2563EB',
+    this.colorHex = '#3D5AFE',
     required this.createdAt,
   });
 }
@@ -467,14 +570,40 @@ class AppSettings {
   String languageCode;
   PaperStyle quickNotePaperStyle;
   String quickNoteBgHex;
+  bool pencilOnlyMode;
+  bool doubleTapEraser;
+  double stabilizerStrength;
+  bool leftHanded;
+  int palmRejectionLevel;
+  bool horizontalPaging;
+  bool writingSoundEnabled;
+  double writingSoundVolume;
+  List<String> favoritePenIds;
+  List<String> recentColorHexes;
+  int studyStreakDays;
+  String? lastStudyDateIso;
 
   AppSettings({
     this.darkMode = false,
-    this.accentColorHex = '#2563EB',
+    this.accentColorHex = '#3D5AFE',
     this.languageCode = 'en',
     this.quickNotePaperStyle = PaperStyle.grid,
-    this.quickNoteBgHex = '#FFFDF9',
-  });
+    this.quickNoteBgHex = '#FBF7EF',
+    this.pencilOnlyMode = false,
+    this.doubleTapEraser = true,
+    this.stabilizerStrength = 0.35,
+    this.leftHanded = false,
+    this.palmRejectionLevel = 1,
+    this.horizontalPaging = false,
+    this.writingSoundEnabled = false,
+    this.writingSoundVolume = 0.5,
+    List<String>? favoritePenIds,
+    List<String>? recentColorHexes,
+    this.studyStreakDays = 0,
+    this.lastStudyDateIso,
+  })  : favoritePenIds = favoritePenIds ?? ['gel', 'fountain', 'pencil'],
+        recentColorHexes = recentColorHexes ??
+            ['#222222', '#3D5AFE', '#14A38B', '#F2674A'];
 }
 
 class NotePage {
@@ -556,6 +685,10 @@ class Notebook {
   DateTime? trashedAt;
   String? passcode;
   String coverColorHex;
+  String coverPattern;
+  String pageSize;
+  bool isLandscape;
+  int sortOrder;
   List<NotePage> pages;
   List<AudioRecordingMeta> audioRecordings;
   List<FlashcardItem> flashcards;
@@ -570,7 +703,11 @@ class Notebook {
     this.isFavorite = false,
     this.trashedAt,
     this.passcode,
-    this.coverColorHex = '#2563EB',
+    this.coverColorHex = '#3D5AFE',
+    this.coverPattern = 'gradient',
+    this.pageSize = 'A4',
+    this.isLandscape = false,
+    this.sortOrder = 0,
     required this.pages,
     List<AudioRecordingMeta>? audioRecordings,
     List<FlashcardItem>? flashcards,
@@ -590,6 +727,10 @@ class Notebook {
         if (trashedAt != null) 'trashedAt': trashedAt!.toIso8601String(),
         if (passcode != null) 'passcode': passcode,
         'coverColorHex': coverColorHex,
+        'coverPattern': coverPattern,
+        'pageSize': pageSize,
+        'isLandscape': isLandscape,
+        'sortOrder': sortOrder,
         'pages': pages.map((p) => p.toJson()).toList(),
         'audioRecordings': audioRecordings.map((a) => a.toJson()).toList(),
         'flashcards': flashcards.map((f) => f.toJson()).toList(),
@@ -608,7 +749,11 @@ class Notebook {
         isFavorite: json['isFavorite'] as bool? ?? false,
         trashedAt: DateTime.tryParse(json['trashedAt'] as String? ?? ''),
         passcode: json['passcode'] as String?,
-        coverColorHex: json['coverColorHex'] as String? ?? '#2563EB',
+        coverColorHex: json['coverColorHex'] as String? ?? '#3D5AFE',
+        coverPattern: json['coverPattern'] as String? ?? 'gradient',
+        pageSize: json['pageSize'] as String? ?? 'A4',
+        isLandscape: json['isLandscape'] as bool? ?? false,
+        sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
         pages: (json['pages'] as List<dynamic>? ?? [])
             .map((e) => NotePage.fromJson(e as Map<String, dynamic>))
             .toList(),

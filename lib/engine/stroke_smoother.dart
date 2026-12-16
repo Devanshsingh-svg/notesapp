@@ -5,6 +5,7 @@ class StrokeSmoother {
   static List<StrokePoint> smooth(
     List<StrokePoint> points, {
     double targetSegmentLength = 3.0,
+    double stabilizer = 0.0,
   }) {
     if (points.length < 3) return points;
 
@@ -18,14 +19,43 @@ class StrokeSmoother {
     }
     if (cleaned.length < 3) return cleaned;
 
-    final firstPhantom = _reflect(cleaned[1], across: cleaned[0]);
+    // Optional real-time stabilizer pass weighted by Inkwell's Smoothing slider (0..1).
+    List<StrokePoint> input = cleaned;
+    if (stabilizer > 0.01 && cleaned.length >= 4) {
+      final passes = stabilizer > 0.65 ? 2 : 1;
+      final strength = (stabilizer * 0.42).clamp(0.05, 0.45);
+      var work = List<StrokePoint>.from(cleaned);
+      for (int pass = 0; pass < passes; pass++) {
+        final next = <StrokePoint>[work.first];
+        for (int i = 1; i < work.length - 1; i++) {
+          final prev = work[i - 1];
+          final curr = work[i];
+          final nxt = work[i + 1];
+          final centerWeight = 1.0 - strength;
+          final sideWeight = strength * 0.5;
+          next.add(StrokePoint(
+            x: prev.x * sideWeight + curr.x * centerWeight + nxt.x * sideWeight,
+            y: prev.y * sideWeight + curr.y * centerWeight + nxt.y * sideWeight,
+            pressure: curr.pressure,
+            altitude: curr.altitude,
+            azimuth: curr.azimuth,
+            timestamp: curr.timestamp,
+          ));
+        }
+        next.add(work.last);
+        work = next;
+      }
+      input = work;
+    }
+
+    final firstPhantom = _reflect(input[1], across: input[0]);
     final lastPhantom = _reflect(
-      cleaned[cleaned.length - 2],
-      across: cleaned[cleaned.length - 1],
+      input[input.length - 2],
+      across: input[input.length - 1],
     );
 
-    final control = <StrokePoint>[firstPhantom, ...cleaned, lastPhantom];
-    final smoothed = <StrokePoint>[cleaned.first];
+    final control = <StrokePoint>[firstPhantom, ...input, lastPhantom];
+    final smoothed = <StrokePoint>[input.first];
 
     for (int i = 0; i < control.length - 3; i++) {
       final p0 = control[i];
@@ -214,6 +244,8 @@ class StrokeSmoother {
       toolType: stroke.toolType,
       timestamp: stroke.timestamp,
       audioOffsetMs: stroke.audioOffsetMs,
+      opacity: stroke.opacity,
+      isFilled: stroke.isFilled,
     );
   }
 }

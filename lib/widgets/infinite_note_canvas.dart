@@ -26,6 +26,7 @@ enum CanvasToolMode {
   sticker,
   stickyNote,
   laser,
+  pan,
 }
 
 enum CanvasShapeType {
@@ -34,7 +35,10 @@ enum CanvasShapeType {
   rectangle('Rectangle'),
   circle('Circle'),
   triangle('Triangle'),
-  arrow('Arrow');
+  arrow('Arrow'),
+  star('Star'),
+  speechBubble('Bubble'),
+  graphAxes('Axes');
 
   final String label;
   const CanvasShapeType(this.label);
@@ -54,8 +58,17 @@ class InfiniteNoteCanvas extends StatefulWidget {
   final CanvasToolMode toolMode;
   final CanvasShapeType shapeType;
   final PenBrushStyle brushStyle;
+  final String activePenId;
   final String selectedColorHex;
   final double lineWidth;
+  final double strokeOpacity;
+  final double stabilizerStrength;
+  final double eraserSize;
+  final bool eraserPencilOnly;
+  final bool flatHighlighter;
+  final bool highlighterStraightLine;
+  final bool snapFreehandToShape;
+  final bool shapeFilled;
   final DrawingInputMode inputMode;
   final double simulatedTiltDegrees;
   final bool autoConvertToFont;
@@ -68,6 +81,8 @@ class InfiniteNoteCanvas extends StatefulWidget {
   final int? Function()? activeAudioOffsetProvider;
   final ValueChanged<int>? onStrokeAudioSeek;
   final ValueChanged<bool>? onSelectionChanged;
+  final VoidCallback? onThreeFingerTap;
+  final void Function(CanvasImageItem image)? onImageTapped;
   final Future<void> Function(Offset worldPos, TextNoteBlock? existing)?
       onTextBoxRequested;
   final Future<void> Function(Offset worldPos, StickyNoteItem? existing)?
@@ -81,8 +96,17 @@ class InfiniteNoteCanvas extends StatefulWidget {
     required this.toolMode,
     this.shapeType = CanvasShapeType.line,
     this.brushStyle = PenBrushStyle.standard,
+    this.activePenId = 'gel',
     required this.selectedColorHex,
     required this.lineWidth,
+    this.strokeOpacity = 1.0,
+    this.stabilizerStrength = 0.35,
+    this.eraserSize = 18.0,
+    this.eraserPencilOnly = false,
+    this.flatHighlighter = false,
+    this.highlighterStraightLine = true,
+    this.snapFreehandToShape = true,
+    this.shapeFilled = false,
     required this.inputMode,
     required this.simulatedTiltDegrees,
     this.autoConvertToFont = false,
@@ -95,6 +119,8 @@ class InfiniteNoteCanvas extends StatefulWidget {
     this.activeAudioOffsetProvider,
     this.onStrokeAudioSeek,
     this.onSelectionChanged,
+    this.onThreeFingerTap,
+    this.onImageTapped,
     this.onTextBoxRequested,
     this.onStickyNoteRequested,
     required this.onHistoryChanged,
@@ -124,6 +150,8 @@ class _CanvasHistoryEntry {
                   fontFamily: b.fontFamily,
                   fontSize: b.fontSize,
                   colorHex: b.colorHex,
+                  textAlign: b.textAlign,
+                  listType: b.listType,
                 ))
             .toList(),
         stickers = stickers
@@ -138,6 +166,11 @@ class _CanvasHistoryEntry {
 }
 
 class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
+  static const int maxUndoSteps = 200;
+  static final List<Stroke> _clipboardStrokes = [];
+  static final List<TextNoteBlock> _clipboardTexts = [];
+  static final List<StickerItem> _clipboardStickers = [];
+
   final InputTouchFilter _touchFilter = InputTouchFilter();
   final VelocityPressureEstimator _pressureEstimator =
       VelocityPressureEstimator();
@@ -156,6 +189,19 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
   ui.Vertices? _activeVertices;
   Stroke? _currentStroke;
   Offset? _eraserCursorWorld;
+  Offset? _hoverWorld;
+
+  // Hold-still straight-line / snap-shape recognition
+  Timer? _holdStillTimer;
+  Offset? _holdAnchorWorld;
+  bool _snappedDuringHold = false;
+
+  // Multi-finger focus mode gesture detection
+  final Set<int> _activeTouchPointers = {};
+  int _maxTouchPointersInGesture = 0;
+  DateTime? _touchGestureStart;
+  bool _panDragging = false;
+  Offset? _lastPanScreen;
 
   // Shape drawing state
   Offset? _shapeStartWorld;
@@ -206,6 +252,10 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
 
   bool get canUndo => _undoStack.isNotEmpty;
   bool get canRedo => _redoStack.isNotEmpty;
+  bool get canPaste =>
+      _clipboardStrokes.isNotEmpty ||
+      _clipboardTexts.isNotEmpty ||
+      _clipboardStickers.isNotEmpty;
   bool get hasSelection =>
       _selectedStrokeIds.isNotEmpty ||
       _selectedTextIds.isNotEmpty ||
@@ -229,6 +279,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
   void dispose() {
     _autoConvertTimer?.cancel();
     _laserClearTimer?.cancel();
+    _holdStillTimer?.cancel();
     super.dispose();
   }
 
@@ -441,6 +492,9 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
   }
 
   void _pushUndoSnapshot() {
+    if (_undoStack.length >= maxUndoSteps) {
+      _undoStack.removeAt(0);
+    }
     _undoStack.add(_CanvasHistoryEntry(
       strokes: widget.page.strokes,
       textBlocks: widget.page.textBlocks,
@@ -562,6 +616,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
           toolType: s.toolType,
           timestamp: s.timestamp,
           audioOffsetMs: s.audioOffsetMs,
+          opacity: s.opacity,
+          isFilled: s.isFilled,
         );
         widget.page.strokes[i] = updated;
         _spatialIndex.insert(updated);
@@ -591,7 +647,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     for (int i = 0; i < widget.page.strokes.length; i++) {
       final s = widget.page.strokes[i];
       if (!targetIds.contains(s.id) || s.points.length < 4) continue;
-      if (s.toolType == 'highlighter') continue;
+      if (s.toolType.toLowerCase().contains('highlighter')) continue;
       final refined = StrokeSmoother.beautifyStroke(s);
       widget.page.strokes[i] = refined;
       _spatialIndex.insert(refined);
@@ -604,6 +660,238 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
       setState(() {});
     }
     return count;
+  }
+
+  void copySelection() {
+    if (!hasSelection) return;
+    _clipboardStrokes
+      ..clear()
+      ..addAll(widget.page.strokes
+          .where((s) => _selectedStrokeIds.contains(s.id))
+          .map((s) => s.cloneWithNewId(s.id)));
+    _clipboardTexts
+      ..clear()
+      ..addAll(widget.page.textBlocks
+          .where((b) => _selectedTextIds.contains(b.id))
+          .map((b) => b.cloneWithNewId(b.id)));
+    _clipboardStickers
+      ..clear()
+      ..addAll(widget.page.stickers
+          .where((st) => _selectedStickerIds.contains(st.id))
+          .map((st) => st.cloneWithNewId(st.id)));
+  }
+
+  void cutSelection() {
+    if (!hasSelection) return;
+    copySelection();
+    deleteSelection();
+  }
+
+  void pasteSelection() {
+    if (!canPaste) return;
+    _pushUndoSnapshot();
+    const offset = Offset(32, 32);
+    final now = DateTime.now().microsecondsSinceEpoch;
+    final newStrokeIds = <String>{};
+    final newTextIds = <String>{};
+    final newStickerIds = <String>{};
+
+    for (var i = 0; i < _clipboardStrokes.length; i++) {
+      final nid = 'paste_${now}_s$i';
+      final copy = _clipboardStrokes[i].translated(offset, newId: nid);
+      widget.page.strokes.add(copy);
+      _spatialIndex.insert(copy);
+      _markDirty(copy.bounds);
+      newStrokeIds.add(nid);
+    }
+    for (var i = 0; i < _clipboardTexts.length; i++) {
+      final nid = 'paste_${now}_t$i';
+      final copy = _clipboardTexts[i].cloneWithNewId(nid)
+        ..x += offset.dx
+        ..y += offset.dy;
+      widget.page.textBlocks.add(copy);
+      newTextIds.add(nid);
+    }
+    for (var i = 0; i < _clipboardStickers.length; i++) {
+      final nid = 'paste_${now}_k$i';
+      final copy = _clipboardStickers[i].cloneWithNewId(nid)
+        ..x += offset.dx
+        ..y += offset.dy;
+      widget.page.stickers.add(copy);
+      newStickerIds.add(nid);
+    }
+
+    _selectedStrokeIds = newStrokeIds;
+    _selectedTextIds = newTextIds;
+    _selectedStickerIds = newStickerIds;
+    _recomputeSelectionBounds();
+    _overlayRevision++;
+    widget.onHistoryChanged();
+    widget.onSelectionChanged?.call(hasSelection);
+    setState(() {});
+  }
+
+  void bringSelectionToFront() {
+    if (!hasSelection) return;
+    _pushUndoSnapshot();
+    final selectedStrokes =
+        widget.page.strokes.where((s) => _selectedStrokeIds.contains(s.id)).toList();
+    widget.page.strokes.removeWhere((s) => _selectedStrokeIds.contains(s.id));
+    widget.page.strokes.addAll(selectedStrokes);
+    for (final s in selectedStrokes) {
+      _markDirty(s.bounds);
+    }
+    _rebuildIndex();
+    widget.onHistoryChanged();
+    setState(() {});
+  }
+
+  void sendSelectionToBack() {
+    if (!hasSelection) return;
+    _pushUndoSnapshot();
+    final selectedStrokes =
+        widget.page.strokes.where((s) => _selectedStrokeIds.contains(s.id)).toList();
+    widget.page.strokes.removeWhere((s) => _selectedStrokeIds.contains(s.id));
+    widget.page.strokes.insertAll(0, selectedStrokes);
+    for (final s in selectedStrokes) {
+      _markDirty(s.bounds);
+    }
+    _rebuildIndex();
+    widget.onHistoryChanged();
+    setState(() {});
+  }
+
+  void scaleSelection(double factor) {
+    if (!hasSelection || _selectionBounds == null) return;
+    _pushUndoSnapshot();
+    final center = _selectionBounds!.center;
+    for (int i = 0; i < widget.page.strokes.length; i++) {
+      final s = widget.page.strokes[i];
+      if (!_selectedStrokeIds.contains(s.id)) continue;
+      _markDirty(s.bounds);
+      final updated = Stroke(
+        id: s.id,
+        points: s.points
+            .map((p) => StrokePoint(
+                  x: center.dx + (p.x - center.dx) * factor,
+                  y: center.dy + (p.y - center.dy) * factor,
+                  pressure: p.pressure,
+                  altitude: p.altitude,
+                  azimuth: p.azimuth,
+                  timestamp: p.timestamp,
+                ))
+            .toList(),
+        colorHex: s.colorHex,
+        lineWidth: (s.lineWidth * factor).clamp(0.5, 48.0),
+        toolType: s.toolType,
+        timestamp: s.timestamp,
+        audioOffsetMs: s.audioOffsetMs,
+        opacity: s.opacity,
+        isFilled: s.isFilled,
+      );
+      widget.page.strokes[i] = updated;
+      _spatialIndex.insert(updated);
+      _markDirty(updated.bounds);
+    }
+    for (final b in widget.page.textBlocks) {
+      if (_selectedTextIds.contains(b.id)) {
+        b.x = center.dx + (b.x - center.dx) * factor;
+        b.y = center.dy + (b.y - center.dy) * factor;
+        b.fontSize = (b.fontSize * factor).clamp(10.0, 96.0);
+      }
+    }
+    for (final st in widget.page.stickers) {
+      if (_selectedStickerIds.contains(st.id)) {
+        st.x = center.dx + (st.x - center.dx) * factor;
+        st.y = center.dy + (st.y - center.dy) * factor;
+        st.size = (st.size * factor).clamp(18.0, 140.0);
+      }
+    }
+    _recomputeSelectionBounds();
+    _overlayRevision++;
+    widget.onHistoryChanged();
+    setState(() {});
+  }
+
+  void rotateSelection(double angleRad) {
+    if (!hasSelection || _selectionBounds == null) return;
+    _pushUndoSnapshot();
+    final center = _selectionBounds!.center;
+    final cosA = math.cos(angleRad);
+    final sinA = math.sin(angleRad);
+    for (int i = 0; i < widget.page.strokes.length; i++) {
+      final s = widget.page.strokes[i];
+      if (!_selectedStrokeIds.contains(s.id)) continue;
+      _markDirty(s.bounds);
+      final updated = Stroke(
+        id: s.id,
+        points: s.points.map((p) {
+          final dx = p.x - center.dx;
+          final dy = p.y - center.dy;
+          return StrokePoint(
+            x: center.dx + dx * cosA - dy * sinA,
+            y: center.dy + dx * sinA + dy * cosA,
+            pressure: p.pressure,
+            altitude: p.altitude,
+            azimuth: p.azimuth,
+            timestamp: p.timestamp,
+          );
+        }).toList(),
+        colorHex: s.colorHex,
+        lineWidth: s.lineWidth,
+        toolType: s.toolType,
+        timestamp: s.timestamp,
+        audioOffsetMs: s.audioOffsetMs,
+        opacity: s.opacity,
+        isFilled: s.isFilled,
+      );
+      widget.page.strokes[i] = updated;
+      _spatialIndex.insert(updated);
+      _markDirty(updated.bounds);
+    }
+    _recomputeSelectionBounds();
+    widget.onHistoryChanged();
+    setState(() {});
+  }
+
+  Future<String> extractSelectionSummary() async {
+    final parts = <String>[];
+    for (final b in widget.page.textBlocks) {
+      if (_selectedTextIds.contains(b.id) && b.text.trim().isNotEmpty) {
+        parts.add(b.text.trim());
+      }
+    }
+    final selectedStrokes = widget.page.strokes
+        .where((s) => _selectedStrokeIds.contains(s.id))
+        .toList();
+    if (selectedStrokes.isNotEmpty) {
+      final ocr = await HandwritingOcrService.instance.recognizeStrokeSubset(
+        selectedStrokes,
+        tempKey: '${widget.page.id}_flashcard',
+      );
+      if (ocr.fullText.trim().isNotEmpty) {
+        parts.add(ocr.fullText.trim());
+      }
+    }
+    return parts.join('\n').trim();
+  }
+
+  void updateCanvasImage(CanvasImageItem updated) {
+    final idx = widget.page.images.indexWhere((e) => e.id == updated.id);
+    if (idx >= 0) {
+      widget.page.images[idx] = updated;
+      _overlayRevision++;
+      widget.onHistoryChanged();
+      setState(() {});
+    }
+  }
+
+  void deleteCanvasImage(String id) {
+    widget.page.images.removeWhere((e) => e.id == id);
+    _decodedImages.remove(id);
+    _overlayRevision++;
+    widget.onHistoryChanged();
+    setState(() {});
   }
 
   void duplicateSelection() {
@@ -761,6 +1049,23 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
   }
 
   void _onPointerDown(PointerDownEvent event) {
+    if (event.kind == PointerDeviceKind.touch) {
+      if (_activeTouchPointers.isEmpty) {
+        _touchGestureStart = DateTime.now();
+        _maxTouchPointersInGesture = 1;
+      }
+      _activeTouchPointers.add(event.pointer);
+      if (_activeTouchPointers.length > _maxTouchPointersInGesture) {
+        _maxTouchPointersInGesture = _activeTouchPointers.length;
+      }
+    }
+
+    if (widget.toolMode == CanvasToolMode.pan) {
+      _panDragging = true;
+      _lastPanScreen = event.localPosition;
+      return;
+    }
+
     _touchFilter.inputMode = widget.inputMode;
     _touchFilter.registerPointerDown(event);
     if (!_touchFilter.shouldAcceptDrawingEvent(event)) return;
@@ -781,6 +1086,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     }
 
     _autoConvertTimer?.cancel();
+    _holdStillTimer?.cancel();
+    _snappedDuringHold = false;
     final worldPos = _screenToWorld(event.localPosition);
 
     // Spatial word-break trigger: if user starts writing a new word/line far
@@ -823,6 +1130,13 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
 
     if (widget.toolMode == CanvasToolMode.strokeEraser ||
         widget.toolMode == CanvasToolMode.precisionEraser) {
+      final isStylus = event.kind == PointerDeviceKind.stylus ||
+          event.kind == PointerDeviceKind.invertedStylus;
+      if (widget.eraserPencilOnly &&
+          !isStylus &&
+          event.kind == PointerDeviceKind.touch) {
+        return;
+      }
       setState(() => _eraserCursorWorld = worldPos);
       _applyEraser(worldPos);
       return;
@@ -886,15 +1200,19 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
       return;
     }
 
-    // Allow dragging inserted images with Lasso or Text/Sticker tools if hit
+    // Allow tapping / dragging inserted images (respect locked state).
     final hitImg = _hitTestCanvasImage(worldPos);
-    if (hitImg != null &&
-        (widget.toolMode == CanvasToolMode.textBox ||
-            widget.toolMode == CanvasToolMode.sticker)) {
-      _draggingImage = hitImg;
-      _lastDragWorld = worldPos;
-      _dragMoved = false;
-      return;
+    if (hitImg != null) {
+      if (hitImg.locked ||
+          widget.toolMode == CanvasToolMode.lasso ||
+          widget.toolMode == CanvasToolMode.textBox ||
+          widget.toolMode == CanvasToolMode.sticker) {
+        _draggingImage = hitImg;
+        _tapDownWorld = worldPos;
+        _lastDragWorld = worldPos;
+        _dragMoved = false;
+        return;
+      }
     }
 
     if (widget.toolMode == CanvasToolMode.shape) {
@@ -927,6 +1245,10 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
         ? 1.25
         : 1.0;
 
+    final resolvedToolType = isHighlighter
+        ? (widget.flatHighlighter ? 'highlighter_flat' : 'highlighter')
+        : (isPencil ? 'pencil' : widget.activePenId);
+
     _currentStroke = Stroke(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
       points: [firstPoint],
@@ -934,16 +1256,29 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
       lineWidth: isHighlighter
           ? math.max(widget.lineWidth * 3.2, 16.0)
           : widget.lineWidth * widthMul,
-      toolType: isHighlighter ? 'highlighter' : (isPencil ? 'pencil' : 'pen'),
+      toolType: resolvedToolType,
       timestamp: firstPoint.timestamp,
       audioOffsetMs: widget.activeAudioOffsetProvider?.call(),
+      opacity: widget.strokeOpacity,
     );
 
+    _holdAnchorWorld = snappedWorld;
     _activeVertices = StrokeTessellator.tessellateSingle(_currentStroke!);
     setState(() {});
   }
 
   void _onPointerMove(PointerMoveEvent event) {
+    if (widget.toolMode == CanvasToolMode.pan && _panDragging) {
+      final delta = event.localPosition - (_lastPanScreen ?? event.localPosition);
+      _lastPanScreen = event.localPosition;
+      setState(() {
+        _cameraOffset += delta;
+      });
+      _pendingTiles.clear();
+      _ensureTiles(_visibleWorld());
+      return;
+    }
+
     if (!_touchFilter.shouldAcceptDrawingEvent(event)) return;
 
     if (_draggingRuler || _rotatingRuler) {
@@ -961,6 +1296,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     }
 
     final worldPos = _screenToWorld(event.localPosition);
+    _hoverWorld = worldPos;
 
     if (widget.toolMode == CanvasToolMode.strokeEraser ||
         widget.toolMode == CanvasToolMode.precisionEraser) {
@@ -1030,8 +1366,14 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     }
 
     if (_draggingImage != null && _lastDragWorld != null) {
+      if (_draggingImage!.locked) {
+        _lastDragWorld = worldPos;
+        return;
+      }
       final delta = worldPos - _lastDragWorld!;
-      _dragMoved = true;
+      if ((worldPos - (_tapDownWorld ?? worldPos)).distance > 4) {
+        _dragMoved = true;
+      }
       _draggingImage!.x += delta.dx;
       _draggingImage!.y += delta.dy;
       _lastDragWorld = worldPos;
@@ -1056,6 +1398,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     }
 
     if (_currentStroke == null) return;
+    if (_snappedDuringHold) return;
+
     final isPencil = widget.toolMode == CanvasToolMode.pencil;
     final effectiveTilt = isPencil
         ? math.min(widget.simulatedTiltDegrees, 42.0)
@@ -1079,13 +1423,191 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
       toolType: _currentStroke!.toolType,
       timestamp: _currentStroke!.timestamp,
       audioOffsetMs: _currentStroke!.audioOffsetMs,
+      opacity: _currentStroke!.opacity,
+      isFilled: _currentStroke!.isFilled,
     );
+
+    // Restart hold-still timer for Highlighter straight line / Pen snap-to-shape.
+    final anchor = _holdAnchorWorld;
+    if (anchor == null || (snappedWorld - anchor).distance > 7.5 / _zoom) {
+      _holdAnchorWorld = snappedWorld;
+      _holdStillTimer?.cancel();
+      final canHoldSnap = !widget.autoConvertToFont &&
+          ((widget.toolMode == CanvasToolMode.highlighter &&
+                  widget.highlighterStraightLine) ||
+              ((widget.toolMode == CanvasToolMode.pen ||
+                      widget.toolMode == CanvasToolMode.pencil) &&
+                  widget.snapFreehandToShape));
+      if (canHoldSnap) {
+        _holdStillTimer = Timer(
+          const Duration(milliseconds: 540),
+          _onPointerHeldStill,
+        );
+      }
+    }
 
     _activeVertices = StrokeTessellator.tessellateSingle(_currentStroke!);
     setState(() {});
   }
 
+  void _onPointerHeldStill() {
+    if (!mounted || _currentStroke == null) return;
+    final stroke = _currentStroke!;
+    if (stroke.points.length < 4) return;
+    final isHighlighter = widget.toolMode == CanvasToolMode.highlighter;
+    if (isHighlighter && widget.highlighterStraightLine) {
+      final a = stroke.points.first.offset;
+      final b = stroke.points.last.offset;
+      if ((b - a).distance < 12) return;
+      final pts = List.generate(
+        20,
+        (i) {
+          final p = Offset.lerp(a, b, i / 19)!;
+          return StrokePoint(
+            x: p.dx,
+            y: p.dy,
+            pressure: 1.0,
+            timestamp: stroke.timestamp,
+          );
+        },
+      );
+      setState(() {
+        _snappedDuringHold = true;
+        _currentStroke = Stroke(
+          id: stroke.id,
+          points: pts,
+          colorHex: stroke.colorHex,
+          lineWidth: stroke.lineWidth,
+          toolType: stroke.toolType,
+          timestamp: stroke.timestamp,
+          audioOffsetMs: stroke.audioOffsetMs,
+          opacity: stroke.opacity,
+        );
+        _activeVertices = StrokeTessellator.tessellateSingle(_currentStroke!);
+      });
+      return;
+    }
+
+    if (!isHighlighter && widget.snapFreehandToShape) {
+      final snappedPts = _tryRecognizeFreehandShape(stroke.points);
+      if (snappedPts == null) return;
+      setState(() {
+        _snappedDuringHold = true;
+        _currentStroke = Stroke(
+          id: stroke.id,
+          points: snappedPts,
+          colorHex: stroke.colorHex,
+          lineWidth: stroke.lineWidth,
+          toolType: stroke.toolType,
+          timestamp: stroke.timestamp,
+          audioOffsetMs: stroke.audioOffsetMs,
+          opacity: stroke.opacity,
+        );
+        _activeVertices = StrokeTessellator.tessellateSingle(_currentStroke!);
+      });
+    }
+  }
+
+  List<StrokePoint>? _tryRecognizeFreehandShape(List<StrokePoint> pts) {
+    if (pts.length < 5) return null;
+    double perimeter = 0.0;
+    double minX = pts.first.x, maxX = pts.first.x;
+    double minY = pts.first.y, maxY = pts.first.y;
+    for (int i = 0; i < pts.length; i++) {
+      final p = pts[i];
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+      if (i > 0) {
+        perimeter += (p.offset - pts[i - 1].offset).distance;
+      }
+    }
+    if (perimeter < 28.0) return null;
+    final endDist = (pts.last.offset - pts.first.offset).distance;
+    final ts = pts.first.timestamp;
+
+    // 1. Straight line check
+    if (endDist / perimeter >= 0.84) {
+      return List.generate(20, (i) {
+        final o = Offset.lerp(pts.first.offset, pts.last.offset, i / 19)!;
+        return StrokePoint(x: o.dx, y: o.dy, pressure: 0.9, timestamp: ts);
+      });
+    }
+
+    // Must be relatively closed for geometric closed shapes
+    if (endDist > perimeter * 0.34) return null;
+    final rect = Rect.fromLTRB(minX, minY, maxX, maxY);
+    if (rect.width < 16 && rect.height < 16) return null;
+
+    // Check circularity vs rectangularity
+    final center = rect.center;
+    final rx = math.max(rect.width * 0.5, 4.0);
+    final ry = math.max(rect.height * 0.5, 4.0);
+    double ellipseErr = 0.0;
+    for (final p in pts) {
+      final nx = (p.x - center.dx) / rx;
+      final ny = (p.y - center.dy) / ry;
+      final r = math.sqrt(nx * nx + ny * ny);
+      ellipseErr += (r - 1.0).abs();
+    }
+    ellipseErr /= pts.length;
+
+    if (ellipseErr < 0.22) {
+      return List.generate(49, (i) {
+        final a = (i / 48) * 2 * math.pi;
+        return StrokePoint(
+          x: center.dx + math.cos(a) * rx,
+          y: center.dy + math.sin(a) * ry,
+          pressure: 0.9,
+          timestamp: ts,
+        );
+      });
+    }
+
+    // Crisp rectangle fallback
+    final corners = [
+      rect.topLeft,
+      rect.topRight,
+      rect.bottomRight,
+      rect.bottomLeft,
+      rect.topLeft,
+    ];
+    final out = <StrokePoint>[];
+    for (int c = 0; c < 4; c++) {
+      for (int i = 0; i <= 10; i++) {
+        final o = Offset.lerp(corners[c], corners[c + 1], i / 10)!;
+        out.add(StrokePoint(x: o.dx, y: o.dy, pressure: 0.9, timestamp: ts));
+      }
+    }
+    return out;
+  }
+
   void _onPointerUp(PointerUpEvent event) {
+    _holdStillTimer?.cancel();
+    _holdAnchorWorld = null;
+    _snappedDuringHold = false;
+
+    if (event.kind == PointerDeviceKind.touch) {
+      _activeTouchPointers.remove(event.pointer);
+      if (_activeTouchPointers.isEmpty) {
+        final durMs = _touchGestureStart == null
+            ? 999
+            : DateTime.now().difference(_touchGestureStart!).inMilliseconds;
+        if (_maxTouchPointersInGesture == 3 && durMs < 460) {
+          widget.onThreeFingerTap?.call();
+        }
+        _maxTouchPointersInGesture = 0;
+        _touchGestureStart = null;
+      }
+    }
+
+    if (widget.toolMode == CanvasToolMode.pan) {
+      _panDragging = false;
+      _lastPanScreen = null;
+      return;
+    }
+
     _touchFilter.registerPointerUpOrCancel(event);
 
     if (_draggingRuler || _rotatingRuler) {
@@ -1171,9 +1693,16 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     }
 
     if (_draggingImage != null) {
+      final tappedImg = _draggingImage!;
+      final moved = _dragMoved;
       _draggingImage = null;
+      _tapDownWorld = null;
       _lastDragWorld = null;
-      if (_dragMoved) widget.onHistoryChanged();
+      if (moved) {
+        widget.onHistoryChanged();
+      } else {
+        widget.onImageTapped?.call(tappedImg);
+      }
       return;
     }
 
@@ -1364,7 +1893,63 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
           pts.addAll([leftWing, end, rightWing]);
         }
         break;
+      case CanvasShapeType.star:
+        final r = Rect.fromPoints(start, end);
+        final center = r.center;
+        final outerR = math.max(math.min(r.width, r.height) * 0.5, 6.0);
+        final innerR = outerR * 0.42;
+        final verts = <Offset>[];
+        for (int i = 0; i <= 10; i++) {
+          final rad = (i % 2 == 0) ? outerR : innerR;
+          final a = -math.pi / 2 + (i / 10) * 2 * math.pi;
+          verts.add(Offset(center.dx + math.cos(a) * rad, center.dy + math.sin(a) * rad));
+        }
+        for (int s = 0; s < verts.length - 1; s++) {
+          for (int k = 0; k <= 5; k++) {
+            pts.add(Offset.lerp(verts[s], verts[s + 1], k / 5)!);
+          }
+        }
+        break;
+      case CanvasShapeType.speechBubble:
+        final r = Rect.fromPoints(start, end);
+        final bubbleBottom = r.top + r.height * 0.78;
+        final verts = [
+          r.topLeft,
+          r.topRight,
+          Offset(r.right, bubbleBottom),
+          Offset(r.left + r.width * 0.42, bubbleBottom),
+          Offset(r.left + r.width * 0.22, r.bottom),
+          Offset(r.left + r.width * 0.25, bubbleBottom),
+          Offset(r.left, bubbleBottom),
+          r.topLeft,
+        ];
+        for (int s = 0; s < verts.length - 1; s++) {
+          for (int k = 0; k <= 8; k++) {
+            pts.add(Offset.lerp(verts[s], verts[s + 1], k / 8)!);
+          }
+        }
+        break;
+      case CanvasShapeType.graphAxes:
+        final r = Rect.fromPoints(start, end);
+        final ox = r.left + 16.0;
+        final oy = r.bottom - 16.0;
+        // Y axis
+        for (int i = 0; i <= 14; i++) {
+          pts.add(Offset.lerp(Offset(ox, r.top), Offset(ox, oy), i / 14)!);
+        }
+        // X axis
+        for (int i = 0; i <= 14; i++) {
+          pts.add(Offset.lerp(Offset(ox, oy), Offset(r.right, oy), i / 14)!);
+        }
+        break;
     }
+
+    final closedFillable = widget.shapeFilled &&
+        (widget.shapeType == CanvasShapeType.rectangle ||
+            widget.shapeType == CanvasShapeType.circle ||
+            widget.shapeType == CanvasShapeType.triangle ||
+            widget.shapeType == CanvasShapeType.star ||
+            widget.shapeType == CanvasShapeType.speechBubble);
 
     final nowSec = DateTime.now().microsecondsSinceEpoch / 1e6;
     return Stroke(
@@ -1381,6 +1966,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
       lineWidth: widget.lineWidth,
       toolType: 'pen',
       timestamp: nowSec,
+      opacity: widget.strokeOpacity,
+      isFilled: closedFillable,
     );
   }
 
@@ -1658,7 +2245,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
   }
 
   void _applyEraser(Offset worldPos) {
-    final radius = 18.0 / _zoom;
+    final radius = widget.eraserSize / _zoom;
     final hitBox = Rect.fromCircle(center: worldPos, radius: radius);
     final previous = List<Stroke>.from(widget.page.strokes);
 
@@ -1667,7 +2254,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
       final hitIds = widget.eraseHighlighterOnly
           ? rawHits.where((id) {
               final s = _spatialIndex.stroke(id);
-              return s?.toolType.toLowerCase() == 'highlighter';
+              return s?.toolType.toLowerCase().contains('highlighter') ?? false;
             }).toList()
           : rawHits;
       final hitText = !widget.eraseHighlighterOnly &&
@@ -1718,7 +2305,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     for (final stroke in previous) {
       if (!candidateIds.contains(stroke.id) ||
           (widget.eraseHighlighterOnly &&
-              stroke.toolType.toLowerCase() != 'highlighter')) {
+              !stroke.toolType.toLowerCase().contains('highlighter'))) {
         updated.add(stroke);
         continue;
       }
@@ -1747,6 +2334,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
             toolType: stroke.toolType,
             timestamp: stroke.timestamp,
             audioOffsetMs: stroke.audioOffsetMs,
+            opacity: stroke.opacity,
+            isFilled: stroke.isFilled,
           ));
         }
       }
@@ -1826,7 +2415,27 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     }
 
     for (final stroke in strokes) {
-      final isHighlighter = stroke.toolType.toLowerCase() == 'highlighter';
+      if (stroke.isFilled) {
+        final filled = StrokeTessellator.buildFilledPath(stroke);
+        if (filled != null) {
+          final fillColor = StrokeTessellator.parseStrokeColor(stroke);
+          canvas.drawPath(
+            filled,
+            Paint()
+              ..color = fillColor.withValues(alpha: (fillColor.a * 0.28).clamp(0.08, 0.9))
+              ..style = PaintingStyle.fill,
+          );
+          canvas.drawPath(
+            filled,
+            Paint()
+              ..color = fillColor
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = stroke.lineWidth
+              ..strokeJoin = StrokeJoin.round,
+          );
+        }
+        continue;
+      }
       final vertices = StrokeTessellator.tessellateSingle(stroke);
       if (vertices == null) continue;
 
@@ -1834,8 +2443,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
         canvas.drawVertices(vertices, BlendMode.modulate, grainPaint);
       } else {
         final paint = solidPaint
-          ..color = _parseStrokeColor(stroke.colorHex)
-              .withValues(alpha: isHighlighter ? 0.35 : 1.0);
+          ..color = StrokeTessellator.parseStrokeColor(stroke);
         canvas.drawVertices(vertices, BlendMode.srcOver, paint);
       }
     }
@@ -1852,99 +2460,121 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
     final dpr = MediaQuery.devicePixelRatioOf(context);
     _ensureTiles(_visibleWorld());
 
-    return Listener(
-      behavior: HitTestBehavior.opaque,
-      onPointerDown: _onPointerDown,
-      onPointerMove: _onPointerMove,
-      onPointerUp: _onPointerUp,
-      onPointerCancel: _onPointerCancel,
-      onPointerSignal: (signal) {
-        if (signal is PointerScrollEvent) {
-          final scaleFactor = signal.scrollDelta.dy > 0 ? 0.92 : 1.08;
-          final newZoom = (_zoom * scaleFactor).clamp(0.25, 5.0);
-          final focal = signal.localPosition;
-          final bucket = _bucketForZoom(newZoom);
-          setState(() {
-            _cameraOffset = focal - ((focal - _cameraOffset) / _zoom) * newZoom;
-            _zoom = newZoom;
-            _zoomBucket = bucket;
-          });
-          widget.onZoomChanged?.call(newZoom);
-          _pendingTiles.clear();
-          _ensureTiles(_visibleWorld());
+    final isEraserMode = widget.toolMode == CanvasToolMode.precisionEraser ||
+        widget.toolMode == CanvasToolMode.strokeEraser;
+    final isHighlighterMode = widget.toolMode == CanvasToolMode.highlighter;
+    final activeHoverRadius = isEraserMode
+        ? widget.eraserSize / _zoom
+        : (isHighlighterMode
+            ? math.max(widget.lineWidth * 1.6, 8.0)
+            : widget.lineWidth * 0.5);
+
+    return MouseRegion(
+      cursor: widget.toolMode == CanvasToolMode.pan
+          ? SystemMouseCursors.grab
+          : SystemMouseCursors.precise,
+      onExit: (_) {
+        if (_hoverWorld != null) {
+          setState(() => _hoverWorld = null);
         }
       },
-      child: GestureDetector(
-        onScaleStart: (details) {
-          if (widget.inputMode == DrawingInputMode.universalStylus &&
-              details.pointerCount < 2) {
-            return;
-          }
-          _focalStart = details.localFocalPoint;
-          _offsetStart = _cameraOffset;
-          _zoomStart = _zoom;
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerHover: (hoverEvent) {
+          setState(() => _hoverWorld = _screenToWorld(hoverEvent.localPosition));
         },
-        onScaleUpdate: (details) {
-          if (widget.inputMode == DrawingInputMode.universalStylus &&
-              details.pointerCount < 2) {
-            return;
+        onPointerDown: _onPointerDown,
+        onPointerMove: _onPointerMove,
+        onPointerUp: _onPointerUp,
+        onPointerCancel: _onPointerCancel,
+        onPointerSignal: (signal) {
+          if (signal is PointerScrollEvent) {
+            final scaleFactor = signal.scrollDelta.dy > 0 ? 0.92 : 1.08;
+            final newZoom = (_zoom * scaleFactor).clamp(0.25, 5.0);
+            final focal = signal.localPosition;
+            final bucket = _bucketForZoom(newZoom);
+            setState(() {
+              _cameraOffset =
+                  focal - ((focal - _cameraOffset) / _zoom) * newZoom;
+              _zoom = newZoom;
+              _zoomBucket = bucket;
+            });
+            widget.onZoomChanged?.call(newZoom);
+            _pendingTiles.clear();
+            _ensureTiles(_visibleWorld());
           }
-          final newZoom = (_zoomStart * details.scale).clamp(0.25, 5.0);
-          final focalDelta = details.localFocalPoint - _focalStart;
-          final bucket = _bucketForZoom(newZoom);
-          setState(() {
-            _zoom = newZoom;
-            _cameraOffset = _offsetStart + focalDelta;
-            _zoomBucket = bucket;
-          });
-          widget.onZoomChanged?.call(newZoom);
-          _pendingTiles.clear();
-          _ensureTiles(_visibleWorld());
         },
-        child: CustomPaint(
-          painter: CanvasRenderer(
-            paperConfig: widget.page.paperConfig,
-            cameraOffset: _cameraOffset,
-            zoom: _zoom,
-            devicePixelRatio: dpr,
-            backgroundImage: _bgPageImage,
-            tileCache: _tileCache,
-            pageId: widget.page.id,
-            zoomBucket: _zoomBucket,
-            cacheRevision: _tileCache.rasterizeCount,
-            textBlocks: widget.page.textBlocks,
-            stickers: widget.page.stickers,
-            stickyNotes: widget.page.stickyNotes,
-            images: widget.page.images,
-            decodedImages: _decodedImages,
-            overlayRevision: _overlayRevision,
-            activeVertices: _activeVertices,
-            activeIsTilted: _currentStroke?.hasTiltShading ?? false,
-            grainShader: _grainShader,
-            eraserCursorWorld: _eraserCursorWorld,
-            eraserRadius: 18.0 / _zoom,
-            lassoPath: _lassoPath,
-            selectionBounds: _selectionBounds,
-            showRuler: widget.showRuler,
-            rulerCenter: _rulerCenter,
-            rulerAngleRad: _rulerAngleRad,
-            laserPoint: _laserPoint,
-            laserTrail: _laserTrail,
+        child: GestureDetector(
+          onDoubleTap:
+              widget.toolMode == CanvasToolMode.pan ? resetZoom : null,
+          onScaleStart: (details) {
+            if (widget.inputMode == DrawingInputMode.universalStylus &&
+                details.pointerCount < 2) {
+              return;
+            }
+            _focalStart = details.localFocalPoint;
+            _offsetStart = _cameraOffset;
+            _zoomStart = _zoom;
+          },
+          onScaleUpdate: (details) {
+            if (widget.inputMode == DrawingInputMode.universalStylus &&
+                details.pointerCount < 2) {
+              return;
+            }
+            final newZoom = (_zoomStart * details.scale).clamp(0.25, 5.0);
+            final focalDelta = details.localFocalPoint - _focalStart;
+            final bucket = _bucketForZoom(newZoom);
+            setState(() {
+              _zoom = newZoom;
+              _cameraOffset = _offsetStart + focalDelta;
+              _zoomBucket = bucket;
+            });
+            widget.onZoomChanged?.call(newZoom);
+            _pendingTiles.clear();
+            _ensureTiles(_visibleWorld());
+          },
+          child: CustomPaint(
+            painter: CanvasRenderer(
+              paperConfig: widget.page.paperConfig,
+              cameraOffset: _cameraOffset,
+              zoom: _zoom,
+              devicePixelRatio: dpr,
+              backgroundImage: _bgPageImage,
+              tileCache: _tileCache,
+              pageId: widget.page.id,
+              zoomBucket: _zoomBucket,
+              cacheRevision: _tileCache.rasterizeCount,
+              textBlocks: widget.page.textBlocks,
+              stickers: widget.page.stickers,
+              stickyNotes: widget.page.stickyNotes,
+              images: widget.page.images,
+              decodedImages: _decodedImages,
+              overlayRevision: _overlayRevision,
+              activeVertices: _activeVertices,
+              activeIsTilted: _currentStroke?.hasTiltShading ?? false,
+              activeFilledPath: _currentStroke != null && _currentStroke!.isFilled
+                  ? StrokeTessellator.buildFilledPath(_currentStroke!)
+                  : null,
+              activeFilledColor: _currentStroke != null && _currentStroke!.isFilled
+                  ? StrokeTessellator.parseStrokeColor(_currentStroke!)
+                  : null,
+              grainShader: _grainShader,
+              eraserCursorWorld: _eraserCursorWorld,
+              eraserRadius: widget.eraserSize / _zoom,
+              lassoPath: _lassoPath,
+              selectionBounds: _selectionBounds,
+              showRuler: widget.showRuler,
+              rulerCenter: _rulerCenter,
+              rulerAngleRad: _rulerAngleRad,
+              laserPoint: _laserPoint,
+              laserTrail: _laserTrail,
+              hoverPoint: _hoverWorld,
+              hoverBrushRadius: activeHoverRadius,
+            ),
+            size: Size.infinite,
           ),
-          size: Size.infinite,
         ),
       ),
     );
   }
-}
-
-Color _parseStrokeColor(String hex) {
-  final clean = hex.replaceAll('#', '').trim();
-  final rgb = int.tryParse(clean, radix: 16) ?? 0x000000;
-  return Color.fromRGBO(
-    (rgb >> 16) & 0xFF,
-    (rgb >> 8) & 0xFF,
-    rgb & 0xFF,
-    1.0,
-  );
 }
