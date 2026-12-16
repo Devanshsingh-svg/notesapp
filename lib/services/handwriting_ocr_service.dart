@@ -384,8 +384,11 @@ class HandwritingOcrService {
     final best = candidates.first;
     final text = best.text.trim();
     if (text.isEmpty) return '';
-    // Reject low-confidence single-stroke garbage like '.' (score ~2190) or 'er' (score ~323).
-    if (cluster.length == 1 && text.length <= 2 && best.score > 220.0) {
+    // Reject low-confidence single-stroke garbage or stray punctuation taps.
+    if (cluster.length == 1 &&
+        ((text.length <= 2 && best.score > 220.0) ||
+            (bounds.longestSide < 24.0 &&
+                const {'.', ',', '-', '_', "'", '`'}.contains(text)))) {
       return '';
     }
     return text;

@@ -1523,17 +1523,14 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                       setState(() {
                                         _autoConvertToFont =
                                             !_autoConvertToFont;
-                                        if (_autoConvertToFont) {
-                                          _showToolInspector = true;
-                                          if (_toolMode ==
-                                                  CanvasToolMode
-                                                      .precisionEraser ||
-                                              _toolMode ==
-                                                  CanvasToolMode.strokeEraser) {
-                                            _toolMode = CanvasToolMode.pen;
-                                          }
-                                        } else {
-                                          _showToolInspector = false;
+                                        if (_autoConvertToFont &&
+                                            (_toolMode ==
+                                                    CanvasToolMode
+                                                        .precisionEraser ||
+                                                _toolMode ==
+                                                    CanvasToolMode
+                                                        .strokeEraser)) {
+                                          _toolMode = CanvasToolMode.pen;
                                         }
                                       });
                                       if (_autoConvertToFont) {
