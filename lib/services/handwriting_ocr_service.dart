@@ -10,6 +10,7 @@ import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../engine/stroke_smoother.dart';
 import '../engine/stroke_tessellator.dart';
 import '../models/notebook_models.dart';
 import 'notebook_search_service.dart';
@@ -348,8 +349,12 @@ class HandwritingOcrService {
 
     for (final s in cluster) {
       if (s.points.isEmpty) continue;
+      // Resample & smooth jagged mouse/touch strokes before Digital Ink inference.
+      final pts = s.points.length >= 4
+          ? StrokeSmoother.smooth(s.points, targetSegmentLength: 4.5)
+          : s.points;
       final mlStroke = ink_ml.Stroke();
-      for (final pt in s.points) {
+      for (final pt in pts) {
         var tMs = ((pt.timestamp - baseT) * 1000.0).round();
         if (tMs < lastT) tMs = lastT + 1;
         lastT = tMs;
@@ -376,22 +381,84 @@ class HandwritingOcrService {
       ),
     );
 
-    final candidates = await _digitalInkRecognizer.recognize(
+    final rawCandidates = await _digitalInkRecognizer.recognize(
       ink,
       context: context,
     );
-    if (candidates.isEmpty) return '';
-    final best = candidates.first;
-    final text = best.text.trim();
-    if (text.isEmpty) return '';
+    if (rawCandidates.isEmpty) return '';
+
+    final ranked = selectBestCandidate(
+      rawCandidates
+          .take(5)
+          .map((c) => (text: c.text.trim(), score: c.score))
+          .toList(),
+      preContext: preContext,
+    );
+    if (ranked == null) return '';
+
+    final text = ranked.text;
     // Reject low-confidence single-stroke garbage or stray punctuation taps.
     if (cluster.length == 1 &&
-        ((text.length <= 2 && best.score > 220.0) ||
+        ((text.length <= 2 && ranked.score > 220.0) ||
             (bounds.longestSide < 24.0 &&
                 const {'.', ',', '-', '_', "'", '`'}.contains(text)))) {
       return '';
     }
     return text;
+  }
+
+  /// Re-ranks ML Kit Digital Ink top-N candidates using score margin,
+  /// lexical cleanliness, and surrounding [preContext].
+  static ({String text, double score})? selectBestCandidate(
+    List<({String text, double score})> candidates, {
+    String? preContext,
+  }) {
+    final nonEmpty = candidates
+        .map((c) => (text: c.text.trim(), score: c.score))
+        .where((c) => c.text.isNotEmpty)
+        .toList();
+    if (nonEmpty.isEmpty) return null;
+    final topScore = nonEmpty.first.score;
+
+    final prevWord = (preContext ?? '').trim().split(RegExp(r'\s+')).lastOrNull;
+    final expectNumeric =
+        prevWord != null && RegExp(r'^[\d.,+-]+$').hasMatch(prevWord);
+    final afterSentenceEnd = prevWord != null &&
+        (prevWord.endsWith('.') ||
+            prevWord.endsWith('!') ||
+            prevWord.endsWith('?'));
+
+    ({String text, double score}) best = nonEmpty.first;
+    double bestAdjusted = double.infinity;
+
+    for (final c in nonEmpty) {
+      // Only consider alternatives close in raw log-likelihood score.
+      if (c.score - topScore > 14.0) continue;
+      double adjusted = c.score;
+      final t = c.text;
+
+      // Prefer clean alphabetic words over mixed symbol/digit noise.
+      if (RegExp(r"^[A-Za-z][A-Za-z'\-]*$").hasMatch(t)) {
+        adjusted -= 6.0;
+      } else if (RegExp(r'^[^\w\s]+$').hasMatch(t)) {
+        adjusted += 10.0;
+      }
+
+      // Context-aware disambiguation (e.g., numeric lists vs prose).
+      if (expectNumeric && RegExp(r'^\d+([.,]\d+)?$').hasMatch(t)) {
+        adjusted -= 7.0;
+      } else if (!expectNumeric &&
+          afterSentenceEnd &&
+          RegExp(r'^[A-Z]').hasMatch(t)) {
+        adjusted -= 2.5;
+      }
+
+      if (adjusted < bestAdjusted) {
+        bestAdjusted = adjusted;
+        best = c;
+      }
+    }
+    return best;
   }
 
   /// Groups strokes into horizontal line clusters (top-to-bottom, splitting

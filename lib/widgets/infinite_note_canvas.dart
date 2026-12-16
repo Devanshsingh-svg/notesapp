@@ -1547,29 +1547,25 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
         for (int i = 0; i < result.blocks.length; i++) {
           final b = result.blocks[i];
           final lines = b.text.split('\n').length;
-          final estimatedSize =
+          final rawSize =
               ((b.worldRect.height / math.max(lines, 1)) * 0.78)
                   .clamp(18.0, 42.0);
-          widget.page.textBlocks.add(TextNoteBlock(
-            id: 'auto_${DateTime.now().microsecondsSinceEpoch}_$i',
+          _insertOrMergeAutoTextBlock(
             text: b.text,
-            x: b.worldRect.left,
-            y: b.worldRect.top,
-            fontFamily: widget.activeFontFamily,
-            fontSize: estimatedSize,
+            worldRect: b.worldRect,
+            rawFontSize: rawSize,
             colorHex: colorHex,
-          ));
+            suffix: i,
+          );
         }
       } else {
-        widget.page.textBlocks.add(TextNoteBlock(
-          id: 'auto_${DateTime.now().microsecondsSinceEpoch}',
+        _insertOrMergeAutoTextBlock(
           text: result.fullText,
-          x: result.strokesBounds.left,
-          y: result.strokesBounds.top,
-          fontFamily: widget.activeFontFamily,
-          fontSize: 24.0,
+          worldRect: result.strokesBounds,
+          rawFontSize: 24.0,
           colorHex: colorHex,
-        ));
+          suffix: 0,
+        );
       }
 
       _overlayRevision++;
@@ -1583,6 +1579,66 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas> {
             Timer(const Duration(milliseconds: 1100), _runAutoConvert);
       }
     }
+  }
+
+  void _insertOrMergeAutoTextBlock({
+    required String text,
+    required Rect worldRect,
+    required double rawFontSize,
+    required String colorHex,
+    required int suffix,
+  }) {
+    final clean = text.trim();
+    if (clean.isEmpty) return;
+
+    // Quantize font size into clean typographic tiers so words on a line match.
+    final double snappedSize;
+    if (rawFontSize < 22.0) {
+      snappedSize = 20.0;
+    } else if (rawFontSize < 27.0) {
+      snappedSize = 24.0;
+    } else if (rawFontSize < 32.0) {
+      snappedSize = 28.0;
+    } else {
+      snappedSize = 34.0;
+    }
+
+    // Snap vertical baseline to ruled/grid paper spacing when enabled.
+    double snappedY = worldRect.top;
+    final paper = widget.page.paperConfig;
+    if (paper.style != PaperStyle.blank && paper.spacing >= 12.0) {
+      final step = paper.spacing;
+      final nearestLine = (snappedY / step).round() * step;
+      if ((snappedY - nearestLine).abs() <= step * 0.45) {
+        snappedY = nearestLine;
+      }
+    }
+
+    // Merge consecutive words on the same horizontal line into one unified block.
+    if (!clean.contains('\n')) {
+      for (final existing in widget.page.textBlocks.reversed) {
+        if (existing.fontFamily != widget.activeFontFamily) continue;
+        if (existing.text.contains('\n')) continue;
+        final lineTol = math.max(existing.fontSize * 0.75, 22.0);
+        if ((existing.y - snappedY).abs() > lineTol) continue;
+        final existingBounds = _approxTextBounds(existing);
+        final gapX = worldRect.left - existingBounds.right;
+        if (gapX >= -16.0 && gapX <= 180.0) {
+          existing.text = '${existing.text} $clean';
+          return;
+        }
+      }
+    }
+
+    widget.page.textBlocks.add(TextNoteBlock(
+      id: 'auto_${DateTime.now().microsecondsSinceEpoch}_$suffix',
+      text: clean,
+      x: worldRect.left,
+      y: snappedY,
+      fontFamily: widget.activeFontFamily,
+      fontSize: snappedSize,
+      colorHex: colorHex,
+    ));
   }
 
   void _applyEraser(Offset worldPos) {
