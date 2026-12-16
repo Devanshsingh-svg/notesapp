@@ -1,10 +1,13 @@
 import 'dart:ui' as ui;
 
+import '../perf/inkwell_perf_monitor.dart';
+
 /// Logical-pt tile dimensions.
 const int kTileSize = 512;
 
-/// Hard memory ceiling for cached tile textures (128 MB).
+/// Hard memory ceiling for cached tile textures (128 MB) & tile count cap (64).
 const int kTileCacheCapBytes = 128 * 1024 * 1024;
+const int kTileCacheMaxTiles = 64;
 
 /// Identifies one cached render tile.
 class TileKey {
@@ -76,11 +79,15 @@ class _TileEntry {
 class StrokeTileCache {
   StrokeTileCache({
     this.capBytes = kTileCacheCapBytes,
+    this.maxTiles = kTileCacheMaxTiles,
     required this.rasterize,
   });
 
   /// Max bytes of decoded tile textures resident at once.
   final int capBytes;
+
+  /// Max number of tiles in the LRU cache (~64).
+  final int maxTiles;
 
   /// Renders a dirty/missing tile into a `ui.Image`. Runs off the UI thread
   /// when the caller wraps it in an isolate/compute.
@@ -200,11 +207,14 @@ class StrokeTileCache {
     _bytesUsed += bytes;
 
     _enforceCap();
+    InkwellPerfMonitor.instance
+        .updateTileStats(count: _tiles.length, bytes: _bytesUsed);
   }
 
-  /// Evict least-recently-used tiles until under [capBytes].
+  /// Evict least-recently-used tiles until under [capBytes] and [maxTiles].
   void _enforceCap() {
-    while (_bytesUsed > capBytes && _tiles.isNotEmpty) {
+    while ((_bytesUsed > capBytes || _tiles.length > maxTiles) &&
+        _tiles.isNotEmpty) {
       _TileEntry? victim;
       for (final entry in _tiles.values) {
         if (victim == null || entry.lastAccessSeq < victim.lastAccessSeq) {
@@ -224,6 +234,8 @@ class StrokeTileCache {
     if (entry != null) {
       _bytesUsed -= entry.bytes;
       entry.dispose();
+      InkwellPerfMonitor.instance
+          .updateTileStats(count: _tiles.length, bytes: _bytesUsed);
     }
   }
 
@@ -242,6 +254,7 @@ class StrokeTileCache {
     }
     _tiles.clear();
     _bytesUsed = 0;
+    InkwellPerfMonitor.instance.updateTileStats(count: 0, bytes: 0);
   }
 
   /// Notify the cache that a tile was externally re-rasterized at [revision],

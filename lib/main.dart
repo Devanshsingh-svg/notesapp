@@ -1,13 +1,17 @@
 ﻿import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'models/notebook_models.dart';
+import 'perf/inkwell_perf_monitor.dart';
 import 'persistence/notebook_repository.dart';
 import 'screens/library_home_screen.dart';
 import 'services/handwriting_ocr_service.dart';
 import 'theme/inkwell_theme.dart';
+import 'widgets/perf_overlay.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  InkwellPerfMonitor.instance.startFrameTracking();
   runApp(const CustomNoteApp());
 }
 
@@ -26,10 +30,29 @@ class _CustomNoteAppState extends State<CustomNoteApp> {
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_onGlobalKey);
     _initApp();
   }
 
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onGlobalKey);
+    super.dispose();
+  }
+
+  bool _onGlobalKey(KeyEvent event) {
+    if (event is KeyDownEvent &&
+        HardwareKeyboard.instance.isControlPressed &&
+        HardwareKeyboard.instance.isShiftPressed &&
+        event.logicalKey == LogicalKeyboardKey.keyP) {
+      InkwellPerfMonitor.instance.toggleOverlay();
+      return true;
+    }
+    return false;
+  }
+
   Future<void> _initApp() async {
+    final sw = Stopwatch()..start();
     final settings = await _repo.loadSettings();
     final existing = await _repo.listNotebooks(includeTrashed: true);
     if (existing.isEmpty) {
@@ -58,6 +81,9 @@ class _CustomNoteAppState extends State<CustomNoteApp> {
       );
     }
     HandwritingOcrService.instance.ensureDigitalInkModel();
+    sw.stop();
+    InkwellPerfMonitor.instance
+        .recordMeasure('cold_start', sw.elapsedMicroseconds / 1000.0);
     if (!mounted) return;
     setState(() {
       _settings = settings;
@@ -114,6 +140,14 @@ class _CustomNoteAppState extends State<CustomNoteApp> {
       themeMode: _settings.darkMode ? ThemeMode.dark : ThemeMode.light,
       theme: _buildTheme(Brightness.light),
       darkTheme: _buildTheme(Brightness.dark),
+      builder: (context, child) {
+        return Stack(
+          children: [
+            if (child != null) child,
+            const InkwellPerfOverlay(),
+          ],
+        );
+      },
       home: _ready
           ? LibraryHomeScreen(
               settings: _settings,
@@ -123,7 +157,7 @@ class _CustomNoteAppState extends State<CustomNoteApp> {
               },
             )
           : const Scaffold(
-              body: Center(child: CircularProgressIndicator()),
+              body: SizedBox.shrink(),
             ),
     );
   }

@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 
 import '../engine/input_controller.dart';
 import '../models/notebook_models.dart';
+import '../motion/inkwell_motion.dart';
+import '../perf/inkwell_perf_monitor.dart';
 import '../persistence/notebook_repository.dart';
 import '../services/handwriting_ocr_service.dart';
 import '../services/native_media_service.dart';
@@ -122,6 +124,11 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
 
   bool _isSaving = false;
   bool _saveQueued = false;
+  bool _dirtyActivePageOnly = false;
+  Timer? _autosaveTimer;
+  final ValueNotifier<double> _zoomNotifier = ValueNotifier(1.0);
+  final ValueNotifier<bool> _savingNotifier = ValueNotifier(false);
+  final ValueNotifier<int> _historyRevisionNotifier = ValueNotifier(0);
 
   @override
   void initState() {
@@ -152,6 +159,14 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
 
   @override
   void dispose() {
+    _autosaveTimer?.cancel();
+    if (_dirtyActivePageOnly) {
+      _notebook.modificationDate = DateTime.now();
+      unawaited(_repo.savePageOnly(_notebook, _activePage));
+    }
+    _zoomNotifier.dispose();
+    _savingNotifier.dispose();
+    _historyRevisionNotifier.dispose();
     _audioTicker?.cancel();
     if (_isRecordingAudio) {
       NativeMediaService.instance.stopAudioRecording();
@@ -164,12 +179,53 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
   bool get _modalDialogOpen =>
       ModalRoute.of(context)?.isCurrent == false;
 
+  void _scheduleDirtyPageSave() {
+    _dirtyActivePageOnly = true;
+    _savingNotifier.value = true;
+    _historyRevisionNotifier.value++;
+    _autosaveTimer?.cancel();
+    _autosaveTimer = Timer(const Duration(milliseconds: 800), () {
+      if (mounted) _flushDirtyPageSave();
+    });
+  }
+
+  Future<void> _flushDirtyPageSave() async {
+    _autosaveTimer?.cancel();
+    if (!_dirtyActivePageOnly) return;
+    _dirtyActivePageOnly = false;
+    final page = _activePage;
+    _notebook.modificationDate = DateTime.now();
+    await _repo.savePageOnly(_notebook, page);
+    await NotebookSearchService.instance.indexPage(_notebook, page);
+    _savingNotifier.value = false;
+    widget.onNotebookUpdated?.call();
+  }
+
+  Future<void> _switchToPage(int nextIndex) async {
+    if (nextIndex == _activePageIndex ||
+        nextIndex < 0 ||
+        nextIndex >= _notebook.pages.length) {
+      return;
+    }
+    final sw = Stopwatch()..start();
+    await _flushDirtyPageSave();
+    if (!mounted) return;
+    setState(() => _activePageIndex = nextIndex);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      sw.stop();
+      InkwellPerfMonitor.instance
+          .recordMeasure('page_switch', sw.elapsedMicroseconds / 1000.0);
+    });
+  }
+
   Future<void> _saveNotebook() async {
+    _autosaveTimer?.cancel();
+    _dirtyActivePageOnly = false;
     if (_isSaving) {
       _saveQueued = true;
       return;
     }
-    if (mounted) setState(() {});
+    _savingNotifier.value = true;
     _isSaving = true;
     try {
       do {
@@ -181,7 +237,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
       } while (_saveQueued && mounted);
     } finally {
       _isSaving = false;
-      if (mounted) setState(() {});
+      _savingNotifier.value = false;
     }
   }
 
@@ -1390,7 +1446,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
       drawer: PageNavigatorDrawer(
         notebook: _notebook,
         activePageIndex: _activePageIndex,
-        onSelectPage: (idx) => setState(() => _activePageIndex = idx),
+        onSelectPage: _switchToPage,
         onAddPage: _addPage,
         onInsertPage: (idx, {required after}) =>
             _addPage(insertAt: after ? idx + 1 : idx),
@@ -1531,11 +1587,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                 onImageTapped: _openImageEditDialog,
                                 onTextBoxRequested: _openTextBoxDialog,
                                 onStickyNoteRequested: _openStickyNoteDialog,
-                                onHistoryChanged: () {
-                                  setState(() {});
-                                  _saveNotebook();
-                                },
-                                onZoomChanged: (_) => setState(() {}),
+                                onHistoryChanged: _scheduleDirtyPageSave,
+                                onZoomChanged: (z) => _zoomNotifier.value = z,
                               ),
                             ),
                           ),
@@ -1612,7 +1665,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                               child: IconButton(
                                 tooltip: 'Back to Library',
                                 onPressed: () async {
-                                  await _saveNotebook();
+                                  await _flushDirtyPageSave();
                                   if (mounted) Navigator.pop(context);
                                 },
                                 icon: const Icon(Icons.chevron_left_rounded),
@@ -1670,56 +1723,76 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                           ),
                           if (isTablet) ...[
                             const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: (_isSaving
+                            RepaintBoundary(
+                              child: ValueListenableBuilder<bool>(
+                                valueListenable: _savingNotifier,
+                                builder: (_, syncing, __) => Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: syncing
                                         ? tokens.accentSoft
-                                        : tokens.success.withValues(alpha: 0.12)),
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    _isSaving
-                                        ? Icons.sync_rounded
-                                        : Icons.check_circle_rounded,
-                                    size: 13,
-                                    color: _isSaving
-                                        ? tokens.accent
-                                        : tokens.success,
+                                        : tokens.success
+                                            .withValues(alpha: 0.12),
+                                    borderRadius: BorderRadius.circular(999),
                                   ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    _isSaving ? 'Saving' : 'Saved',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600,
-                                      color: _isSaving
-                                          ? tokens.accent
-                                          : tokens.success,
-                                    ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        syncing
+                                            ? Icons.sync_rounded
+                                            : Icons.check_circle_rounded,
+                                        size: 13,
+                                        color: syncing
+                                            ? tokens.accent
+                                            : tokens.success,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        syncing ? 'Saving' : 'Saved',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: syncing
+                                              ? tokens.accent
+                                              : tokens.success,
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                ],
+                                ),
                               ),
                             ),
                           ],
                           const Spacer(),
-                          IconButton(
-                            tooltip: 'Undo (Ctrl+Z)',
-                            onPressed: canUndo
-                                ? () => _canvasKey.currentState?.undo()
-                                : null,
-                            icon: const Icon(Icons.undo_rounded, size: 20),
-                          ),
-                          IconButton(
-                            tooltip: 'Redo (Ctrl+Shift+Z)',
-                            onPressed: canRedo
-                                ? () => _canvasKey.currentState?.redo()
-                                : null,
-                            icon: const Icon(Icons.redo_rounded, size: 20),
+                          ValueListenableBuilder<int>(
+                            valueListenable: _historyRevisionNotifier,
+                            builder: (_, __, ___) {
+                              final liveUndo =
+                                  _canvasKey.currentState?.canUndo ?? canUndo;
+                              final liveRedo =
+                                  _canvasKey.currentState?.canRedo ?? canRedo;
+                              return Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    tooltip: 'Undo (Ctrl+Z)',
+                                    onPressed: liveUndo
+                                        ? () => _canvasKey.currentState?.undo()
+                                        : null,
+                                    icon: const Icon(Icons.undo_rounded, size: 20),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Redo (Ctrl+Shift+Z)',
+                                    onPressed: liveRedo
+                                        ? () => _canvasKey.currentState?.redo()
+                                        : null,
+                                    icon: const Icon(Icons.redo_rounded, size: 20),
+                                  ),
+                                ],
+                              );
+                            },
                           ),
                           if (isPdfPage && isTablet) ...[
                             ActionChip(
@@ -1826,6 +1899,9 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                 case 'add_page':
                                   await _addPage();
                                   break;
+                                case 'perf_hud':
+                                  InkwellPerfMonitor.instance.toggleOverlay();
+                                  break;
                               }
                             },
                             itemBuilder: (_) => [
@@ -1871,6 +1947,10 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                 value: 'add_page',
                                 child: Text('Add New Page'),
                               ),
+                              const PopupMenuItem(
+                                value: 'perf_hud',
+                                child: Text('Performance HUD (Ctrl+Shift+P)'),
+                              ),
                             ],
                           ),
                         ],
@@ -1879,9 +1959,16 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                   ),
 
                   // 2. FLOATING DOCKED TOOLBAR (Top / Bottom / Left / Right)
-                  _buildFloatingDock(tokens, canUndo, canRedo),
+                  ValueListenableBuilder<int>(
+                    valueListenable: _historyRevisionNotifier,
+                    builder: (_, __, ___) => _buildFloatingDock(
+                      tokens,
+                      _canvasKey.currentState?.canUndo ?? canUndo,
+                      _canvasKey.currentState?.canRedo ?? canRedo,
+                    ),
+                  ),
 
-                  // 3. ANCHORED POPOVERS (Pen / Highlighter / Eraser / Shapes / Stickers)
+                  // 3. ANCHORED POPOVERS (GPU scale+fade from dock origin)
                   if (_activePopover != _ActivePopover.none)
                     Positioned(
                       bottom: _dockEdge == _DockEdge.top ? null : 82,
@@ -1889,12 +1976,17 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                       left: 16,
                       right: 16,
                       child: Center(
-                        child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 220),
-                          child: _floatingSurface(
-                            tokens,
-                            padding: EdgeInsets.zero,
-                            child: _buildActivePopover(tokens),
+                        child: RepaintBoundary(
+                          child: InkwellPopoverMotion(
+                            key: ValueKey(_activePopover),
+                            originAlignment: _dockEdge == _DockEdge.top
+                                ? Alignment.topCenter
+                                : Alignment.bottomCenter,
+                            child: _floatingSurface(
+                              tokens,
+                              padding: EdgeInsets.zero,
+                              child: _buildActivePopover(tokens),
+                            ),
                           ),
                         ),
                       ),
@@ -1920,22 +2012,27 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                       child: Center(child: _buildAudioBar(tokens)),
                     ),
 
-                  // 6. BOTTOM-RIGHT ZOOM PILL
+                  // 6. BOTTOM-RIGHT ZOOM PILL (Isolated ValueListenableBuilder)
                   Positioned(
                     bottom: 14,
                     right: 14,
-                    child: GestureDetector(
-                      onTap: () => _canvasKey.currentState?.resetZoom(),
-                      child: _floatingSurface(
-                        tokens,
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 6),
-                        child: Text(
-                          '${((_canvasKey.currentState?.zoom ?? 1.0) * 100).round()}%',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 12.5,
-                            color: tokens.textPrimary,
+                    child: RepaintBoundary(
+                      child: InkwellPressable(
+                        onTap: () => _canvasKey.currentState?.resetZoom(),
+                        child: _floatingSurface(
+                          tokens,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 6),
+                          child: ValueListenableBuilder<double>(
+                            valueListenable: _zoomNotifier,
+                            builder: (_, z, __) => Text(
+                              '${(z * 100).round()}%',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 12.5,
+                                color: tokens.textPrimary,
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -2199,29 +2296,40 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
 
     return Tooltip(
       message: tooltip,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () => setState(() {
-          if (isSelected && popover != null) {
-            _activePopover =
-                _activePopover == popover ? _ActivePopover.none : popover;
-          } else {
-            _toolMode = mode;
-            if (mode == CanvasToolMode.pen ||
-                mode == CanvasToolMode.pencil ||
-                mode == CanvasToolMode.highlighter) {
-              _lastDrawMode = mode;
+      child: InkwellPressable(
+        onTap: () {
+          final sw = Stopwatch()..start();
+          setState(() {
+            if (isSelected && popover != null) {
+              _activePopover =
+                  _activePopover == popover ? _ActivePopover.none : popover;
+            } else {
+              _toolMode = mode;
+              if (mode == CanvasToolMode.pen ||
+                  mode == CanvasToolMode.pencil ||
+                  mode == CanvasToolMode.highlighter) {
+                _lastDrawMode = mode;
+              }
+              _activePopover = _ActivePopover.none;
             }
-            _activePopover = _ActivePopover.none;
+          });
+          if (_activePopover != _ActivePopover.none) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              sw.stop();
+              InkwellPerfMonitor.instance.recordMeasure(
+                  'popover_open', sw.elapsedMicroseconds / 1000.0);
+            });
           }
-        }),
+        },
         onLongPress: popover == null
             ? null
             : () => setState(() {
                   _toolMode = mode;
                   _activePopover = popover;
                 }),
-        child: Container(
+        child: AnimatedContainer(
+          duration: InkwellDurations.fast,
+          curve: InkwellCurves.standard,
           width: 40,
           height: 40,
           alignment: Alignment.center,
@@ -2247,8 +2355,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
   }) {
     return Tooltip(
       message: tooltip,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+      child: InkwellPressable(
         onTap: onTap,
         child: SizedBox(
           width: 40,

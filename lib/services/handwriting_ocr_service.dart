@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -119,17 +120,35 @@ class HandwritingOcrService {
     }
   }
 
+  static const int _maxThumbnailCache = 48;
+  final LinkedHashMap<String, Uint8List> _thumbnailCache = LinkedHashMap();
+
   Future<Uint8List?> renderPageThumbnail(
     NotePage page, {
     int width = 240,
     int height = 320,
   }) async {
+    final key =
+        '${page.id}_${page.strokes.length}_${page.textBlocks.length}_${page.paperConfig.style.name}_${width}x$height';
+    final hit = _thumbnailCache.remove(key);
+    if (hit != null) {
+      _thumbnailCache[key] = hit;
+      return hit;
+    }
+
     final rendered = await _renderStrokesPng(
       page.strokes,
       width: width,
       height: height,
     );
-    return rendered?.bytes;
+    final bytes = rendered?.bytes;
+    if (bytes != null) {
+      _thumbnailCache[key] = bytes;
+      while (_thumbnailCache.length > _maxThumbnailCache) {
+        _thumbnailCache.remove(_thumbnailCache.keys.first);
+      }
+    }
+    return bytes;
   }
 
   Future<_RenderedPage?> _renderStrokesPng(
@@ -193,6 +212,7 @@ class HandwritingOcrService {
     final picture = recorder.endRecording();
     final image = await picture.toImage(width, height);
     final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
     final bytes = byteData?.buffer.asUint8List();
     if (bytes == null) return null;
 

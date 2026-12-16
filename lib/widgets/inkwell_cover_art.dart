@@ -2,11 +2,12 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../motion/inkwell_motion.dart';
 import '../theme/inkwell_theme.dart';
 
 /// Original 3:4 Inkwell notebook cover with subtle spine page-curl shadow,
 /// deterministic texture patterns (solid, gradient, dots, waves, grain),
-/// PlayfairDisplay serif title band, and hover lift.
+/// PlayfairDisplay serif title band, and GPU-composited hover/press transitions.
 class InkwellCoverCard extends StatefulWidget {
   final String title;
   final Color coverColor;
@@ -20,6 +21,7 @@ class InkwellCoverCard extends StatefulWidget {
   final String metaText;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
+  final VoidCallback? onPrefetchIntent;
   final VoidCallback onToggleFavorite;
   final void Function(String action)? onMenuAction;
 
@@ -37,6 +39,7 @@ class InkwellCoverCard extends StatefulWidget {
     required this.metaText,
     required this.onTap,
     required this.onLongPress,
+    this.onPrefetchIntent,
     required this.onToggleFavorite,
     this.onMenuAction,
   });
@@ -52,35 +55,50 @@ class _InkwellCoverCardState extends State<InkwellCoverCard> {
   @override
   Widget build(BuildContext context) {
     final tokens = InkwellColors.of(context);
+    final prefs = InkwellMotionPrefs.of(context);
     final active = _hovered || _focused;
 
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: Focus(
-        onFocusChange: (f) => setState(() => _focused = f),
-        child: GestureDetector(
-          onTap: widget.onTap,
-          onLongPress: widget.onLongPress,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            curve: Curves.easeOut,
-            transform: Matrix4.translationValues(0, active ? -4.0 : 0.0, 0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(
-                  child: Hero(
-                    tag: widget.heroTag,
-                    child: Material(
-                      color: Colors.transparent,
-                      child: InkwellCoverThumbnail(
-                        title: widget.title,
-                        coverColor: widget.coverColor,
-                        pattern: widget.pattern,
-                        locked: widget.locked,
-                        isSelected: widget.isSelected,
-                        elevated: active,
+    return RepaintBoundary(
+      child: MouseRegion(
+        onEnter: (_) {
+          setState(() => _hovered = true);
+          widget.onPrefetchIntent?.call();
+        },
+        onExit: (_) => setState(() => _hovered = false),
+        child: Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (_) => widget.onPrefetchIntent?.call(),
+          child: Focus(
+            onFocusChange: (f) => setState(() => _focused = f),
+            child: InkwellPressable(
+              onTap: widget.onTap,
+              onLongPress: widget.onLongPress,
+              child: TweenAnimationBuilder<double>(
+                tween: Tween<double>(begin: 0.0, end: active ? 1.0 : 0.0),
+                duration: prefs.duration(InkwellDurations.micro),
+                curve: prefs.curve(InkwellCurves.standard),
+                builder: (_, liftT, cardColumn) {
+                  return Transform.translate(
+                    offset: Offset(
+                        0, prefs.reducedMotion ? 0.0 : -4.0 * liftT),
+                    child: cardColumn,
+                  );
+                },
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: Hero(
+                        tag: widget.heroTag,
+                        child: Material(
+                          color: Colors.transparent,
+                          child: InkwellCoverThumbnail(
+                            title: widget.title,
+                            coverColor: widget.coverColor,
+                            pattern: widget.pattern,
+                            locked: widget.locked,
+                            isSelected: widget.isSelected,
+                            elevated: false,
                         overlay: Stack(
                           children: [
                             Positioned(
@@ -256,6 +274,8 @@ class _InkwellCoverCardState extends State<InkwellCoverCard> {
           ),
         ),
       ),
+    ),
+    ),
     );
   }
 }

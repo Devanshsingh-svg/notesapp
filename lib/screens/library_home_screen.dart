@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../l10n/app_strings.dart';
 import '../models/notebook_models.dart';
+import '../motion/inkwell_motion.dart';
 import '../persistence/notebook_repository.dart';
 import '../services/cnote_package_service.dart';
 import '../services/native_media_service.dart';
@@ -49,6 +50,7 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
   bool _foldersExpanded = true;
   bool _isGridView = true;
   bool _isLoading = true;
+  bool _hasCompletedInitialMount = false;
   bool _multiSelectMode = false;
   final Set<String> _selectedNotebookIds = {};
 
@@ -74,18 +76,62 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
   }
 
   Future<void> _refreshLibrary() async {
-    final all = await _repo.listNotebooks(includeTrashed: true);
-    final folders = await _repo.listFolders();
-    final decks = await _repo.listFlashcardDecks();
-    final stats = await _repo.estimateStorageStats();
+    final results = await Future.wait([
+      _repo.listNotebooks(includeTrashed: true),
+      _repo.listFolders(),
+      _repo.listFlashcardDecks(),
+      _repo.estimateStorageStats(),
+    ]);
     if (!mounted) return;
+    final all = (results[0] as List<Map<String, dynamic>>)
+        .map((m) => Map<String, dynamic>.from(m))
+        .toList();
     setState(() {
       _notebooks = all;
-      _folders = folders;
-      _studyDecks = decks;
-      _storageStats = stats;
+      _folders = results[1] as List<NoteFolder>;
+      _studyDecks = results[2] as List<Map<String, dynamic>>;
+      _storageStats = results[3] as Map<String, int>;
       _isLoading = false;
     });
+    if (!_hasCompletedInitialMount) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _hasCompletedInitialMount = true;
+      });
+    }
+  }
+
+  Future<void> _optimisticFavoriteToggle(String id) async {
+    final idx = _notebooks.indexWhere((e) => e['id'] == id);
+    if (idx == -1) return;
+    final prev = (_notebooks[idx]['is_favorite'] as int? ?? 0) == 1;
+    setState(() => _notebooks[idx]['is_favorite'] = prev ? 0 : 1);
+    try {
+      await _repo.setNotebookFavorite(id, !prev);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _notebooks[idx]['is_favorite'] = prev ? 1 : 0);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to update favorite: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _optimisticTrashToggle(String id, bool trashed) async {
+    final idx = _notebooks.indexWhere((e) => e['id'] == id);
+    if (idx == -1) return;
+    final prevVal = _notebooks[idx]['is_trashed'];
+    setState(() => _notebooks[idx]['is_trashed'] = trashed ? 1 : 0);
+    try {
+      await _repo.setNotebookTrashed(id, trashed);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _notebooks[idx]['is_trashed'] = prevVal);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to update trash state: $e')),
+        );
+      }
+    }
   }
 
   List<Map<String, dynamic>> get _visibleNotebooks {
@@ -175,11 +221,13 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
   }
 
   Future<void> _pushWorkspace(Notebook nb) async {
+    final prefs = InkwellMotionPrefs.of(context);
     await Navigator.push(
       context,
       PageRouteBuilder(
-        transitionDuration: const Duration(milliseconds: 260),
-        reverseTransitionDuration: const Duration(milliseconds: 220),
+        transitionDuration: prefs.duration(InkwellDurations.slow),
+        reverseTransitionDuration:
+            prefs.duration(InkwellDurations.slowExit, isExit: true),
         pageBuilder: (_, __, ___) => NotebookWorkspaceScreen(
           notebook: nb,
           settings: widget.settings,
@@ -189,8 +237,8 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
         transitionsBuilder: (_, animation, __, child) {
           final curved = CurvedAnimation(
             parent: animation,
-            curve: Curves.easeOutCubic,
-            reverseCurve: Curves.easeInCubic,
+            curve: prefs.curve(InkwellCurves.emphasized),
+            reverseCurve: prefs.curve(InkwellCurves.accelerate),
           );
           return FadeTransition(
             opacity: curved,
@@ -844,17 +892,13 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
     } else if (action == 'move') {
       await _moveToFolderDialog([id]);
     } else if (action == 'favorite') {
-      final row = _notebooks.firstWhere((e) => e['id'] == id);
-      final isFav = (row['is_favorite'] as int? ?? 0) == 1;
-      await _repo.setNotebookFavorite(id, !isFav);
-      await _refreshLibrary();
+      await _optimisticFavoriteToggle(id);
     } else if (action == 'export') {
       final nb = await _repo.loadNotebook(id);
       if (nb == null || !mounted) return;
       await CnotePackageService.instance.exportAndShare(nb);
     } else if (action == 'trash') {
-      await _repo.setNotebookTrashed(id, true);
-      await _refreshLibrary();
+      await _optimisticTrashToggle(id, true);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -862,16 +906,12 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
           content: const Text('Moved notebook to Trash'),
           action: SnackBarAction(
             label: 'UNDO',
-            onPressed: () async {
-              await _repo.setNotebookTrashed(id, false);
-              await _refreshLibrary();
-            },
+            onPressed: () => _optimisticTrashToggle(id, false),
           ),
         ),
       );
     } else if (action == 'restore') {
-      await _repo.setNotebookTrashed(id, false);
-      await _refreshLibrary();
+      await _optimisticTrashToggle(id, false);
     } else if (action == 'delete') {
       await _repo.deleteNotebook(id);
       await _refreshLibrary();
@@ -1175,15 +1215,14 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
       );
     }
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 200),
-      curve: Curves.easeOut,
-      width: width,
-      decoration: BoxDecoration(
-        color: tokens.bgSurface,
-        border: Border(right: BorderSide(color: tokens.border)),
-      ),
-      child: SafeArea(
+    return RepaintBoundary(
+      child: Container(
+        width: width,
+        decoration: BoxDecoration(
+          color: tokens.bgSurface,
+          border: Border(right: BorderSide(color: tokens.border)),
+        ),
+        child: SafeArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1504,6 +1543,7 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
             const SizedBox(height: 6),
           ],
         ),
+      ),
       ),
     );
   }
@@ -1963,29 +2003,31 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                     final pattern = _parsePattern(row['cover_pattern'] as String?);
                     final isTrashed = _section == _LibraryNavSection.trash;
 
-                    final card = InkwellCoverCard(
-                      title: title,
-                      coverColor: coverColor,
-                      pattern: pattern,
-                      locked: locked,
-                      isFavorite: isFav,
-                      isSelected: _selectedNotebookIds.contains(id),
-                      selectionMode: _multiSelectMode,
-                      isTrashed: isTrashed,
-                      heroTag: 'nb_cover_$id',
-                      metaText: _relativeMeta(row),
-                      onTap: () => _openNotebookRow(row),
-                      onLongPress: () {
-                        setState(() {
-                          _multiSelectMode = true;
-                          _selectedNotebookIds.add(id);
-                        });
-                      },
-                      onToggleFavorite: () async {
-                        await _repo.setNotebookFavorite(id, !isFav);
-                        await _refreshLibrary();
-                      },
-                      onMenuAction: (action) => _handleCardAction(id, action),
+                    final card = InkwellStaggerEntrance(
+                      index: idx,
+                      animate: !_hasCompletedInitialMount,
+                      child: InkwellCoverCard(
+                        title: title,
+                        coverColor: coverColor,
+                        pattern: pattern,
+                        locked: locked,
+                        isFavorite: isFav,
+                        isSelected: _selectedNotebookIds.contains(id),
+                        selectionMode: _multiSelectMode,
+                        isTrashed: isTrashed,
+                        heroTag: 'nb_cover_$id',
+                        metaText: _relativeMeta(row),
+                        onPrefetchIntent: () => _repo.prefetchNotebook(id),
+                        onTap: () => _openNotebookRow(row),
+                        onLongPress: () {
+                          setState(() {
+                            _multiSelectMode = true;
+                            _selectedNotebookIds.add(id);
+                          });
+                        },
+                        onToggleFavorite: () => _optimisticFavoriteToggle(id),
+                        onMenuAction: (action) => _handleCardAction(id, action),
+                      ),
                     );
 
                     if (isTrashed || _multiSelectMode) return card;
@@ -1998,8 +2040,9 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                       },
                       builder: (ctx, cand, _) {
                         return AnimatedScale(
-                          duration: const Duration(milliseconds: 160),
-                          scale: cand.isNotEmpty ? 1.05 : 1.0,
+                          duration: InkwellDurations.micro,
+                          curve: InkwellCurves.standard,
+                          scale: cand.isNotEmpty ? 1.04 : 1.0,
                           child: LongPressDraggable<String>(
                             data: id,
                             feedback: Material(

@@ -35,7 +35,14 @@ class StrokeTessellator {
     final colors = <int>[];
 
     for (final stroke in outlineStrokes) {
-      final single = _tessellateRaw(stroke);
+      final single = _tessellateRaw(
+        stroke.points,
+        colorHex: stroke.colorHex,
+        lineWidth: stroke.lineWidth,
+        toolType: stroke.toolType,
+        opacity: stroke.opacity,
+        fastLive: false,
+      );
       if (single == null || single.positions.isEmpty) continue;
 
       if (positions.isNotEmpty) {
@@ -66,7 +73,14 @@ class StrokeTessellator {
 
   static Vertices? tessellateSingle(Stroke stroke) {
     if (stroke.isFilled) return null;
-    final raw = _tessellateRaw(stroke);
+    final raw = _tessellateRaw(
+      stroke.points,
+      colorHex: stroke.colorHex,
+      lineWidth: stroke.lineWidth,
+      toolType: stroke.toolType,
+      opacity: stroke.opacity,
+      fastLive: false,
+    );
     if (raw == null || raw.positions.isEmpty) return null;
 
     return Vertices.raw(
@@ -76,8 +90,63 @@ class StrokeTessellator {
     );
   }
 
-  static _RawStrip? _tessellateRaw(Stroke stroke) {
-    final lowerTool = stroke.toolType.toLowerCase();
+  /// Zero-Stroke-allocation live-stroke tessellator with optional 1-point
+  /// lookahead prediction and O(tail) light smoothing for 120Hz responsiveness.
+  static Vertices? tessellateLiveBuffer(
+    List<StrokePoint> rawPoints, {
+    required String colorHex,
+    required double lineWidth,
+    required String toolType,
+    double opacity = 1.0,
+    bool appendPredictedPoint = true,
+  }) {
+    if (rawPoints.isEmpty) return null;
+    List<StrokePoint> pts = rawPoints;
+    if (appendPredictedPoint && rawPoints.length >= 3) {
+      final a = rawPoints[rawPoints.length - 2];
+      final b = rawPoints.last;
+      final dx = (b.x - a.x).clamp(-22.0, 22.0);
+      final dy = (b.y - a.y).clamp(-22.0, 22.0);
+      if (dx * dx + dy * dy >= 4.0) {
+        pts = [
+          ...rawPoints,
+          StrokePoint(
+            x: b.x + dx * 0.65,
+            y: b.y + dy * 0.65,
+            pressure: b.pressure,
+            altitude: b.altitude,
+            azimuth: b.azimuth,
+            timestamp: b.timestamp + 0.008,
+          ),
+        ];
+      }
+    }
+
+    final raw = _tessellateRaw(
+      pts,
+      colorHex: colorHex,
+      lineWidth: lineWidth,
+      toolType: toolType,
+      opacity: opacity,
+      fastLive: true,
+    );
+    if (raw == null || raw.positions.isEmpty) return null;
+    return Vertices.raw(
+      VertexMode.triangleStrip,
+      Float32List.fromList(raw.positions),
+      colors: Int32List.fromList(raw.colors),
+    );
+  }
+
+  static _RawStrip? _tessellateRaw(
+    List<StrokePoint> inputPoints, {
+    required String colorHex,
+    required double lineWidth,
+    required String toolType,
+    required double opacity,
+    required bool fastLive,
+  }) {
+    final lowerTool = toolType.toLowerCase();
     final isHighlighter = lowerTool.contains('highlighter');
     final isFlatHighlighter = lowerTool == 'highlighter_flat';
     final preset = PenPresetConfig.byId(lowerTool);
@@ -87,16 +156,32 @@ class StrokeTessellator {
     final taperStrength = isKnownPreset ? preset.taper : 0.35;
     final smoothingWeight = isKnownPreset ? preset.smoothing : 0.35;
 
-    final points = StrokeSmoother.smooth(
-      stroke.points,
-      targetSegmentLength: 3.0,
-      stabilizer: isHighlighter ? 0.45 : smoothingWeight * 0.5,
-    );
+    final List<StrokePoint> points;
+    if (fastLive && inputPoints.length > 36) {
+      // Smooth only the live trailing segment to keep pointermove O(1).
+      final split = inputPoints.length - 28;
+      final prefix = inputPoints.sublist(0, split);
+      final tail = StrokeSmoother.smooth(
+        inputPoints.sublist(split),
+        targetSegmentLength: 4.5,
+        stabilizer: 0.0,
+      );
+      points = [...prefix, ...tail];
+    } else {
+      points = StrokeSmoother.smooth(
+        inputPoints,
+        targetSegmentLength: fastLive ? 4.5 : 3.0,
+        stabilizer: fastLive ? 0.0 : (isHighlighter ? 0.45 : smoothingWeight * 0.5),
+      );
+    }
     if (points.isEmpty) return null;
 
-    final baseRadius = stroke.lineWidth * 0.5;
+    final baseRadius = lineWidth * 0.5;
     final supportsTilt = !isHighlighter && tiltScale > 0.02;
-    final baseColor = parseStrokeColor(stroke);
+    final baseOpacity = isHighlighter
+        ? (opacity < 0.99 ? opacity * 0.42 : 0.35)
+        : (opacity * (isKnownPreset ? preset.opacity : 1.0)).clamp(0.05, 1.0);
+    final baseColor = _parseHexColor(colorHex, alphaOverride: baseOpacity);
 
     final pos = <double>[];
     final cols = <int>[];

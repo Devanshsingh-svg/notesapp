@@ -1,0 +1,120 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:custom_note_app/canvas/stroke_tile_cache.dart';
+import 'package:custom_note_app/engine/stroke_tessellator.dart';
+import 'package:custom_note_app/models/notebook_models.dart';
+import 'package:custom_note_app/motion/inkwell_motion.dart';
+import 'package:custom_note_app/perf/inkwell_perf_monitor.dart';
+import 'package:custom_note_app/widgets/perf_overlay.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  group('Inkwell Performance Budgets', () {
+    test('Live stroke O(tail) tessellation sustains well below 8ms per sample at 120Hz', () {
+      final pts = <StrokePoint>[];
+      final sampleTimesMs = <double>[];
+      final sw = Stopwatch();
+
+      for (int i = 0; i < 600; i++) {
+        pts.add(StrokePoint(
+          x: 20.0 + (i % 120) * 6.0,
+          y: 80.0 + math.sin(i * 0.14) * 35.0 + (i ~/ 120) * 55.0,
+          pressure: 0.45 + 0.45 * math.sin(i * 0.1).abs(),
+          timestamp: i / 120.0,
+        ));
+        sw
+          ..reset()
+          ..start();
+        final verts = StrokeTessellator.tessellateLiveBuffer(
+          pts,
+          colorHex: '#3D5AFE',
+          lineWidth: 3.0,
+          toolType: 'gel',
+          appendPredictedPoint: true,
+        );
+        sw.stop();
+        expect(verts, isNotNull);
+        sampleTimesMs.add(sw.elapsedMicroseconds / 1000.0);
+      }
+
+      sampleTimesMs.sort();
+      final p50 = sampleTimesMs[(sampleTimesMs.length * 0.50).floor()];
+      final p95 = sampleTimesMs[(sampleTimesMs.length * 0.95).floor()];
+      final p99 = sampleTimesMs[(sampleTimesMs.length * 0.99).floor()];
+
+      // ignore: avoid_print
+      print('BENCHMARK_600PT: p50=${p50.toStringAsFixed(3)}ms p95=${p95.toStringAsFixed(3)}ms p99=${p99.toStringAsFixed(3)}ms');
+
+      expect(p50, lessThan(4.0));
+      expect(p95, lessThan(8.0));
+    });
+
+    test('StrokeTileCache enforces 64-tile LRU cap with zero unbounded growth', () async {
+      final cache = StrokeTileCache(
+        maxTiles: 64,
+        rasterize: (key) async {
+          final recorder = ui.PictureRecorder();
+          final c = Canvas(recorder);
+          c.drawRect(const Rect.fromLTWH(0, 0, 8, 8), Paint()..color = Colors.white);
+          return recorder.endRecording().toImage(8, 8);
+        },
+      );
+
+      for (int i = 0; i < 100; i++) {
+        await cache.getTile(TileKey(
+          pageId: 'page_mem_test',
+          tileX: i % 10,
+          tileY: i ~/ 10,
+          zoomBucket: 4,
+        ));
+      }
+
+      expect(cache.tileCount, lessThanOrEqualTo(64));
+      cache.disposeAll();
+      expect(cache.tileCount, 0);
+      expect(cache.bytesUsed, 0);
+    });
+  });
+
+  group('Inkwell Motion & Perf Overlay', () {
+    testWidgets('InkwellMotionPrefs respects reduced motion setting', (tester) async {
+      late InkwellMotionPrefs prefs;
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: Builder(
+            builder: (ctx) {
+              prefs = InkwellMotionPrefs.of(ctx);
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      );
+      expect(prefs.reducedMotion, isTrue);
+      expect(prefs.duration(InkwellDurations.slow), InkwellDurations.reducedFade);
+    });
+
+    testWidgets('InkwellPerfOverlay toggles visibility and runs 240-pt bench cleanly', (tester) async {
+      InkwellPerfMonitor.instance.overlayVisible.value = true;
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Stack(
+              children: [
+                InkwellPerfOverlay(),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('INKWELL PERF HUD'), findsOneWidget);
+      await tester.tap(find.text('Run 240-pt Bench'));
+      await tester.pump();
+      expect(find.textContaining('240-pt live bench'), findsOneWidget);
+      InkwellPerfMonitor.instance.overlayVisible.value = false;
+    });
+  });
+}
