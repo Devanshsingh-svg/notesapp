@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -1108,13 +1109,65 @@ Future<List<int>?> _renderExportPagePng(
   const double worldScale = width / 840.0;
   canvas.scale(worldScale, worldScale);
 
-  if (includeBackground) {
+  if (includeBackground &&
+      page.backgroundImagePath != null &&
+      page.backgroundImagePath!.isNotEmpty) {
+    try {
+      final bgFile = File(page.backgroundImagePath!);
+      if (await bgFile.exists()) {
+        final bgBytes = await bgFile.readAsBytes();
+        final completer = Completer<ui.Image>();
+        ui.decodeImageFromList(bgBytes, completer.complete);
+        final bgImg = await completer.future;
+        try {
+          canvas.drawImageRect(
+            bgImg,
+            Rect.fromLTWH(0, 0, bgImg.width.toDouble(), bgImg.height.toDouble()),
+            const Rect.fromLTWH(0, 0, 840, height / worldScale),
+            Paint()..filterQuality = FilterQuality.medium,
+          );
+        } finally {
+          bgImg.dispose();
+        }
+      }
+    } catch (e) {
+      debugPrint('Export background image load failed: $e');
+    }
+  } else if (includeBackground) {
     drawPaperPattern(
       canvas,
       const Rect.fromLTWH(0, 0, 840, height / worldScale),
       page.paperConfig,
       zoom: 1.0,
     );
+  }
+
+  for (final item in page.images) {
+    try {
+      final imgFile = File(item.filePath);
+      if (!await imgFile.exists()) continue;
+      final imgBytes = await imgFile.readAsBytes();
+      final completer = Completer<ui.Image>();
+      ui.decodeImageFromList(imgBytes, completer.complete);
+      final decoded = await completer.future;
+      try {
+        canvas.drawImageRect(
+          decoded,
+          Rect.fromLTWH(
+            0,
+            0,
+            decoded.width.toDouble(),
+            decoded.height.toDouble(),
+          ),
+          Rect.fromLTWH(item.x, item.y, item.width, item.height),
+          Paint()..filterQuality = FilterQuality.medium,
+        );
+      } finally {
+        decoded.dispose();
+      }
+    } catch (e) {
+      debugPrint('Export canvas image load failed: $e');
+    }
   }
 
   for (final stroke in page.strokes) {
@@ -1155,6 +1208,34 @@ Future<List<int>?> _renderExportPagePng(
       textDirection: TextDirection.ltr,
     )..layout(maxWidth: 460);
     tp.paint(canvas, Offset(block.x, block.y));
+  }
+
+  for (final note in page.stickyNotes) {
+    final rect = Rect.fromLTWH(note.x, note.y, note.width, note.height);
+    final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(10));
+    final noteColor = colorFromHex(note.colorHex, fallback: const Color(0xFFFEF08A));
+    canvas.drawRRect(rrect, Paint()..color = noteColor);
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..color = const Color(0x33000000)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2,
+    );
+    final tp = TextPainter(
+      text: TextSpan(
+        text: note.text,
+        style: const TextStyle(
+          fontSize: 13,
+          color: Color(0xFF1F2937),
+          height: 1.3,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 8,
+      ellipsis: '…',
+    )..layout(maxWidth: (note.width - 18).clamp(40.0, 600.0));
+    tp.paint(canvas, Offset(note.x + 9, note.y + 9));
   }
 
   for (final st in page.stickers) {

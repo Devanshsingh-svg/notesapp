@@ -80,7 +80,7 @@ class NotebookSearchService {
 
   Future<void> indexPage(Notebook notebook, NotePage page) async {
     final db = await database;
-    final body = page.searchableText.trim();
+    final body = buildIndexedPageText(page);
 
     if (_ftsAvailable) {
       await db.delete(
@@ -108,19 +108,49 @@ class NotebookSearchService {
     }
   }
 
+  /// Remove a deleted page's index entry so deleted content cannot appear in search.
+  Future<void> deletePage(String pageId) async {
+    final db = await database;
+    final table = _ftsAvailable ? 'page_search_fts' : 'page_search_fallback';
+    await db.delete(table, where: 'page_id = ?', whereArgs: [pageId]);
+  }
+
+  /// Remove all search index entries belonging to [notebookId].
+  Future<void> deleteNotebook(String notebookId) async {
+    final db = await database;
+    final table = _ftsAvailable ? 'page_search_fts' : 'page_search_fallback';
+    await db.delete(table, where: 'notebook_id = ?', whereArgs: [notebookId]);
+  }
+
   Future<void> indexNotebook(Notebook notebook) async {
+    final db = await database;
+    final table = _ftsAvailable ? 'page_search_fts' : 'page_search_fallback';
+    final keepIds = notebook.pages.map((p) => p.id).toSet();
+    final existing = await db.query(
+      table,
+      columns: ['page_id'],
+      where: 'notebook_id = ?',
+      whereArgs: [notebook.id],
+    );
+    for (final row in existing) {
+      final pid = row['page_id'] as String?;
+      if (pid != null && !keepIds.contains(pid)) {
+        await db.delete(table, where: 'page_id = ?', whereArgs: [pid]);
+      }
+    }
     for (final page in notebook.pages) {
       await indexPage(notebook, page);
     }
   }
 
   Future<List<SearchHit>> search(String rawQuery) async {
-    final cleaned = rawQuery.replaceAll(RegExp(r'["*:]'), ' ').trim();
-    if (cleaned.isEmpty) return [];
+    final trimmed = rawQuery.trim();
+    if (trimmed.isEmpty) return [];
 
     final db = await database;
     if (_ftsAvailable) {
-      final tokens = buildPrefixQuery(rawQuery);
+      final tokens = buildPrefixQuery(trimmed);
+      if (tokens.isEmpty) return [];
 
       final rows = await db.rawQuery(
         '''
@@ -150,11 +180,15 @@ class NotebookSearchService {
           )
           .toList();
     } else {
-      final rows = await db.query(
-        'page_search_fallback',
-        where: 'content LIKE ? OR notebook_title LIKE ?',
-        whereArgs: ['%$cleaned%', '%$cleaned%'],
-        limit: 30,
+      final escaped = '%${escapeLikePattern(trimmed)}%';
+      final rows = await db.rawQuery(
+        '''
+        SELECT notebook_id, notebook_title, page_id, page_index, content
+        FROM page_search_fallback
+        WHERE content LIKE ? ESCAPE '\\' OR notebook_title LIKE ? ESCAPE '\\'
+        LIMIT 30
+      ''',
+        [escaped, escaped],
       );
       return rows
           .map(
@@ -169,6 +203,34 @@ class NotebookSearchService {
           .toList();
     }
   }
+
+  /// Combines OCR/searchable text, typed text blocks, and sticky-note text
+  /// into a single searchable string for [page].
+  static String buildIndexedPageText(NotePage page) {
+    final parts = <String>[];
+    final seen = <String>{};
+    void addPart(String raw) {
+      final t = raw.trim();
+      if (t.isNotEmpty && seen.add(t)) {
+        parts.add(t);
+      }
+    }
+
+    addPart(page.searchableText);
+    for (final b in page.textBlocks) {
+      addPart(b.text);
+    }
+    for (final n in page.stickyNotes) {
+      addPart(n.text);
+    }
+    return parts.join('\n');
+  }
+
+  /// Escape SQL LIKE wildcards so punctuation and literals match exactly.
+  static String escapeLikePattern(String input) => input
+      .replaceAll('\\', '\\\\')
+      .replaceAll('%', '\\%')
+      .replaceAll('_', '\\_');
 
   /// Treat user input as literal prefix terms, never as FTS operators.
   static String buildPrefixQuery(String input) => input

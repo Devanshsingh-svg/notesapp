@@ -46,5 +46,14 @@ void main() {
       ]);
       expect(chosen?.text, 'wow');
     });
+
+    test('does not override higher-scoring formula or acronym with close word',
+        () {
+      final chosen = HandwritingOcrService.selectBestCandidate([
+        (text: 'H2O', score: 20.0),
+        (text: 'two', score: 25.0),
+      ]);
+      expect(chosen?.text, 'H2O');
+    });
   });
 }

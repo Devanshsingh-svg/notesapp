@@ -27,17 +27,41 @@ class RecognizedHandwritingBlock {
   });
 }
 
+enum OcrModelState { idle, downloading, ready, unavailable, error }
+
+class OcrStageMetrics {
+  final double modelReadinessMs;
+  final double preprocessMs;
+  final double inferenceMs;
+  final double rankingMs;
+  final bool usedDigitalInk;
+  final int clusterCount;
+
+  const OcrStageMetrics({
+    this.modelReadinessMs = 0,
+    this.preprocessMs = 0,
+    this.inferenceMs = 0,
+    this.rankingMs = 0,
+    this.usedDigitalInk = false,
+    this.clusterCount = 0,
+  });
+
+  double get totalMs => modelReadinessMs + preprocessMs + inferenceMs + rankingMs;
+}
+
 class OcrPageResult {
   final String fullText;
   final List<RecognizedHandwritingBlock> blocks;
   final Rect strokesBounds;
   final bool usedDigitalInk;
+  final OcrStageMetrics? metrics;
 
   const OcrPageResult({
     required this.fullText,
     required this.blocks,
     required this.strokesBounds,
     this.usedDigitalInk = false,
+    this.metrics,
   });
 }
 
@@ -55,6 +79,11 @@ class HandwritingOcrService {
       ink_ml.DigitalInkRecognizerModelManager();
 
   final ValueNotifier<bool> digitalInkReady = ValueNotifier<bool>(false);
+  final ValueNotifier<OcrModelState> modelState =
+      ValueNotifier<OcrModelState>(OcrModelState.idle);
+  final ValueNotifier<String?> lastModelError = ValueNotifier<String?>(null);
+  final ValueNotifier<OcrStageMetrics?> lastMetrics =
+      ValueNotifier<OcrStageMetrics?>(null);
   Future<bool>? _modelDownloadFuture;
 
   /// Ensures the on-device ML Kit Digital Ink model ('en-US') is downloaded.
@@ -62,6 +91,15 @@ class HandwritingOcrService {
   Future<bool> ensureDigitalInkModel() {
     if (digitalInkReady.value) return Future.value(true);
     return _modelDownloadFuture ??= _downloadDigitalInkModel();
+  }
+
+  /// Explicitly retry model download after an offline/network failure.
+  Future<bool> retryModelDownload() {
+    digitalInkReady.value = false;
+    lastModelError.value = null;
+    modelState.value = OcrModelState.idle;
+    _modelDownloadFuture = null;
+    return ensureDigitalInkModel();
   }
 
   bool _digitalInkWarmedUp = false;
@@ -99,11 +137,14 @@ class HandwritingOcrService {
   }
 
   Future<bool> _downloadDigitalInkModel() async {
+    modelState.value = OcrModelState.downloading;
+    lastModelError.value = null;
     try {
       final alreadyDownloaded =
           await _modelManager.isModelDownloaded(_inkModelTag);
       if (alreadyDownloaded) {
         digitalInkReady.value = true;
+        modelState.value = OcrModelState.ready;
         return true;
       }
       final ok = await _modelManager.downloadModel(
@@ -111,8 +152,11 @@ class HandwritingOcrService {
         isWifiRequired: false,
       );
       digitalInkReady.value = ok;
+      modelState.value = ok ? OcrModelState.ready : OcrModelState.unavailable;
       return ok;
     } catch (e) {
+      lastModelError.value = e.toString();
+      modelState.value = OcrModelState.error;
       debugPrint('Digital Ink model download skipped/failed: $e');
       return false;
     } finally {
@@ -281,20 +325,33 @@ class HandwritingOcrService {
     }
 
     final allBounds = _unionBounds(strokes);
+    final readinessSw = Stopwatch()..start();
     final hasDigitalInk = await ensureDigitalInkModel();
+    readinessSw.stop();
+    final readinessMs = readinessSw.elapsedMicroseconds / 1000.0;
 
     if (hasDigitalInk) {
+      final prepSw = Stopwatch()..start();
       final clusters = _clusterStrokesByLine(strokes);
+      prepSw.stop();
+      double preprocessMs = prepSw.elapsedMicroseconds / 1000.0;
+      double inferenceMs = 0;
+      double rankingMs = 0;
       final blocks = <RecognizedHandwritingBlock>[];
       var runningPreContext = preContext;
 
       for (final cluster in clusters) {
         final clusterBounds = _unionBounds(cluster);
+        final timings = _ClusterTimings();
         final text = await _recognizeClusterDigitalInk(
           cluster,
           clusterBounds,
           preContext: runningPreContext,
+          timings: timings,
         );
+        preprocessMs += timings.preprocessMs;
+        inferenceMs += timings.inferenceMs;
+        rankingMs += timings.rankingMs;
         if (text.isEmpty || _looksLikeNonTextMark(cluster, clusterBounds, text)) {
           continue;
         }
@@ -305,12 +362,23 @@ class HandwritingOcrService {
         runningPreContext = text;
       }
 
+      final metrics = OcrStageMetrics(
+        modelReadinessMs: readinessMs,
+        preprocessMs: preprocessMs,
+        inferenceMs: inferenceMs,
+        rankingMs: rankingMs,
+        usedDigitalInk: true,
+        clusterCount: clusters.length,
+      );
+      lastMetrics.value = metrics;
+
       if (blocks.isNotEmpty) {
         return OcrPageResult(
           fullText: blocks.map((b) => b.text).join('\n'),
           blocks: blocks,
           strokesBounds: allBounds,
           usedDigitalInk: true,
+          metrics: metrics,
         );
       }
       return OcrPageResult(
@@ -318,6 +386,7 @@ class HandwritingOcrService {
         blocks: const [],
         strokesBounds: allBounds,
         usedDigitalInk: true,
+        metrics: metrics,
       );
     }
 
@@ -344,6 +413,7 @@ class HandwritingOcrService {
     List<Stroke> cluster,
     Rect bounds, {
     String? preContext,
+    _ClusterTimings? timings,
   }) async {
     if (cluster.isEmpty) return '';
 
@@ -352,6 +422,7 @@ class HandwritingOcrService {
       return '';
     }
 
+    final prepSw = Stopwatch()..start();
     final ink = ink_ml.Ink();
     double? firstTimestamp;
     for (final s in cluster) {
@@ -402,12 +473,22 @@ class HandwritingOcrService {
       ),
     );
 
+    final inferSw = Stopwatch()..start();
+    prepSw.stop();
+    if (timings != null) {
+      timings.preprocessMs += prepSw.elapsedMicroseconds / 1000.0;
+    }
     final rawCandidates = await _digitalInkRecognizer.recognize(
       ink,
       context: context,
     );
+    inferSw.stop();
+    if (timings != null) {
+      timings.inferenceMs += inferSw.elapsedMicroseconds / 1000.0;
+    }
     if (rawCandidates.isEmpty) return '';
 
+    final rankSw = Stopwatch()..start();
     final ranked = selectBestCandidate(
       rawCandidates
           .take(5)
@@ -415,6 +496,10 @@ class HandwritingOcrService {
           .toList(),
       preContext: preContext,
     );
+    rankSw.stop();
+    if (timings != null) {
+      timings.rankingMs += rankSw.elapsedMicroseconds / 1000.0;
+    }
     if (ranked == null) return '';
 
     final text = ranked.text;
@@ -449,21 +534,40 @@ class HandwritingOcrService {
             prevWord.endsWith('!') ||
             prevWord.endsWith('?'));
 
+    final topIsStructuredOrTechnical =
+        RegExp(r'[0-9_=+*/^()<>\\]').hasMatch(nonEmpty.first.text) ||
+            (nonEmpty.first.text.length >= 2 &&
+                nonEmpty.first.text == nonEmpty.first.text.toUpperCase() &&
+                RegExp(r'[A-Z]').hasMatch(nonEmpty.first.text));
+
     ({String text, double score}) best = nonEmpty.first;
     double bestAdjusted = double.infinity;
 
     for (final c in nonEmpty) {
-      // Only consider alternatives close in raw log-likelihood score.
-      if (c.score - topScore > 18.0) continue;
+      // Only consider alternatives close in raw log-likelihood score, and avoid
+      // overriding capitalized proper nouns, acronyms, formulas, or numeric tokens.
+      if (c.score - topScore > (topIsStructuredOrTechnical ? 6.0 : 18.0)) {
+        continue;
+      }
       double adjusted = c.score;
       final t = c.text;
       final cleanLower =
           t.toLowerCase().replaceAll(RegExp(r'^[^\w]+|[^\w]+$'), '');
+      final looksStructuredOrTechnical =
+          RegExp(r'[0-9_=+*/^()<>\\]').hasMatch(t) ||
+              (t.length >= 2 &&
+                  t == t.toUpperCase() &&
+                  RegExp(r'[A-Z]').hasMatch(t));
 
-      // Prefer known English words over close-scoring non-word gibberish.
-      if (cleanLower.isNotEmpty && commonEnglishWords.contains(cleanLower)) {
+      // Prefer known English words over close-scoring non-word gibberish,
+      // while avoiding clobbering formulas, acronyms, or technical identifiers.
+      if (!topIsStructuredOrTechnical &&
+          !looksStructuredOrTechnical &&
+          cleanLower.isNotEmpty &&
+          commonEnglishWords.contains(cleanLower)) {
         adjusted -= 15.0;
-      } else if (RegExp(r"^[A-Za-z][A-Za-z'\-]*$").hasMatch(t)) {
+      } else if (!topIsStructuredOrTechnical &&
+          RegExp(r"^[A-Za-z][A-Za-z'\-]*$").hasMatch(t)) {
         adjusted -= 5.0;
       } else if (RegExp(r'^[^\w\s]+$').hasMatch(t)) {
         adjusted += 10.0;
@@ -601,6 +705,12 @@ class HandwritingOcrService {
     final res = await recognizePageWithBlocks(notebook, page);
     return res.fullText;
   }
+}
+
+class _ClusterTimings {
+  double preprocessMs = 0;
+  double inferenceMs = 0;
+  double rankingMs = 0;
 }
 
 class _RenderedPage {

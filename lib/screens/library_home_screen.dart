@@ -285,7 +285,13 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
       await _refreshLibrary();
       if (!mounted) return;
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Restored "${row['title']}"')));
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 2),
+            content: Text('Restored "${row['title']}"'),
+          ),
+        );
       return;
     }
 
@@ -297,6 +303,7 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
 
     final loaded = await _repo.loadNotebook(id);
     if (loaded == null || !mounted) return;
+    ScaffoldMessenger.of(context).clearSnackBars();
     await _pushWorkspace(loaded);
   }
 
@@ -928,16 +935,18 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
     } else if (action == 'trash') {
       await _optimisticTrashToggle(id, true);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          duration: const Duration(seconds: 6),
-          content: const Text('Moved notebook to Trash'),
-          action: SnackBarAction(
-            label: 'UNDO',
-            onPressed: () => _optimisticTrashToggle(id, false),
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 3),
+            content: const Text('Moved notebook to Trash'),
+            action: SnackBarAction(
+              label: 'UNDO',
+              onPressed: () => _optimisticTrashToggle(id, false),
+            ),
           ),
-        ),
-      );
+        );
     } else if (action == 'restore') {
       await _optimisticTrashToggle(id, false);
     } else if (action == 'delete') {
@@ -1374,7 +1383,7 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            'Handwriting OCR active inside notes',
+                            'On-device OCR ready',
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 11,
@@ -2187,32 +2196,61 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                         ),
                       ),
                       subtitle: Text(_relativeMeta(row)),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            onPressed: () async {
-                              await _repo.setNotebookFavorite(id, !isFav);
-                              await _refreshLibrary();
-                            },
-                            icon: Icon(
-                              isFav
-                                  ? Icons.star_rounded
-                                  : Icons.star_border_rounded,
-                              color: isFav
-                                  ? const Color(0xFFF5B83D)
-                                  : tokens.textMuted,
+                      trailing: _section == _LibraryNavSection.trash
+                          ? Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  tooltip: 'Restore notebook',
+                                  onPressed: () =>
+                                      _handleCardAction(id, 'restore'),
+                                  icon: Icon(
+                                    Icons.restore_from_trash_rounded,
+                                    color: tokens.accent,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Delete forever',
+                                  onPressed: () =>
+                                      _handleCardAction(id, 'delete'),
+                                  icon: Icon(
+                                    Icons.delete_forever_rounded,
+                                    color: tokens.danger,
+                                  ),
+                                ),
+                              ],
+                            )
+                          : Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  tooltip: isFav
+                                      ? 'Remove favorite'
+                                      : 'Add favorite',
+                                  onPressed: () async {
+                                    await _repo.setNotebookFavorite(id, !isFav);
+                                    await _refreshLibrary();
+                                  },
+                                  icon: Icon(
+                                    isFav
+                                        ? Icons.star_rounded
+                                        : Icons.star_border_rounded,
+                                    color: isFav
+                                        ? const Color(0xFFF5B83D)
+                                        : tokens.textMuted,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Move to Trash',
+                                  onPressed: () =>
+                                      _handleCardAction(id, 'trash'),
+                                  icon: Icon(
+                                    Icons.delete_outline_rounded,
+                                    color: tokens.textMuted,
+                                  ),
+                                ),
+                              ],
                             ),
-                          ),
-                          IconButton(
-                            onPressed: () => _handleCardAction(id, 'trash'),
-                            icon: Icon(
-                              Icons.delete_outline_rounded,
-                              color: tokens.textMuted,
-                            ),
-                          ),
-                        ],
-                      ),
                       onTap: () => _openNotebookRow(row),
                     );
                   },

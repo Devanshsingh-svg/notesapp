@@ -6,6 +6,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../models/notebook_models.dart';
 import '../perf/inkwell_perf_monitor.dart';
+import '../services/notebook_search_service.dart';
 
 /// Persists [Notebook], [NoteFolder], [FlashcardItem], [AudioRecordingMeta],
 /// [StickerItem], and [AppSettings] to SQLite so all workspace state survives
@@ -19,6 +20,15 @@ class NotebookRepository {
   final Map<String, Future<Notebook?>> _inFlightLoads = {};
 
   Database? _db;
+  Future<void> _writeChain = Future.value();
+
+  /// Serializes mutating SQLite writes so rapid autosaves, page deletes,
+  /// and editor-exit flushes cannot interleave or race on transactions.
+  Future<T> _serializedWrite<T>(Future<T> Function() operation) {
+    final next = _writeChain.then((_) => operation());
+    _writeChain = next.then((_) {}, onError: (_) {});
+    return next;
+  }
 
   void _touchLru(Notebook nb) {
     _lruCache.remove(nb.id);
@@ -523,23 +533,24 @@ class NotebookRepository {
 
   /// Fast incremental save writing ONLY [page] and updating [notebook.modificationDate].
   /// Used during debounced autosaves so 50-page notebooks write O(1) page rows.
-  Future<void> savePageOnly(Notebook notebook, NotePage page) async {
-    final sw = Stopwatch()..start();
-    final db = await _database;
-    await db.transaction((txn) async {
-      await txn.update(
-        'notebooks',
-        {'modification_date': notebook.modificationDate.toIso8601String()},
-        where: 'id = ?',
-        whereArgs: [notebook.id],
-      );
-      await _savePageTxn(txn, notebook.id, page);
-    });
-    _touchLru(notebook);
-    sw.stop();
-    InkwellPerfMonitor.instance
-        .recordMeasure('autosave', sw.elapsedMicroseconds / 1000.0);
-  }
+  Future<void> savePageOnly(Notebook notebook, NotePage page) =>
+      _serializedWrite(() async {
+        final sw = Stopwatch()..start();
+        final db = await _database;
+        await db.transaction((txn) async {
+          await txn.update(
+            'notebooks',
+            {'modification_date': notebook.modificationDate.toIso8601String()},
+            where: 'id = ?',
+            whereArgs: [notebook.id],
+          );
+          await _savePageTxn(txn, notebook.id, page);
+        });
+        _touchLru(notebook);
+        sw.stop();
+        InkwellPerfMonitor.instance
+            .recordMeasure('autosave', sw.elapsedMicroseconds / 1000.0);
+      });
 
   Future<void> prefetchNotebook(String id) async {
     if (_lruCache.containsKey(id) || _inFlightLoads.containsKey(id)) return;
@@ -548,12 +559,13 @@ class NotebookRepository {
 
   /// Save [notebook] (insert or replace) with all its pages, strokes, points,
   /// text blocks, stickers, audio metadata, and flashcards in one transaction.
-  Future<void> saveNotebook(Notebook notebook) async {
+  Future<void> saveNotebook(Notebook notebook) => _serializedWrite(() async {
     final sw = Stopwatch()..start();
     final db = await _database;
     final pagesSnapshot = List<NotePage>.from(notebook.pages);
     final audioSnapshot = List<AudioRecordingMeta>.from(notebook.audioRecordings);
     final cardsSnapshot = List<FlashcardItem>.from(notebook.flashcards);
+    final deletedPageIds = <String>[];
 
     await db.transaction((txn) async {
       await txn.insert(
@@ -588,6 +600,7 @@ class NotebookRepository {
       for (final row in existingPageRows) {
         final pid = row['id'] as String;
         if (!currentPageIds.contains(pid)) {
+          deletedPageIds.add(pid);
           await txn.delete(
             'stroke_points',
             where: 'stroke_id IN (SELECT id FROM strokes WHERE page_id = ?)',
@@ -634,10 +647,13 @@ class NotebookRepository {
       }
     });
     _touchLru(notebook);
+    for (final pid in deletedPageIds) {
+      await NotebookSearchService.instance.deletePage(pid);
+    }
     sw.stop();
     InkwellPerfMonitor.instance
         .recordMeasure('save_full', sw.elapsedMicroseconds / 1000.0);
-  }
+  });
 
   /// Load [Notebook] by id from the 5-entry LRU cache or SQLite (deduplicated).
   Future<Notebook?> loadNotebook(String id, {bool bypassCache = false}) {
@@ -737,7 +753,7 @@ class NotebookRepository {
   }
 
   /// Permanently delete [notebookId] and all its child records.
-  Future<void> deleteNotebook(String notebookId) async {
+  Future<void> deleteNotebook(String notebookId) => _serializedWrite(() async {
     _lruCache.remove(notebookId);
     final db = await _database;
     await db.transaction((txn) async {
@@ -755,7 +771,8 @@ class NotebookRepository {
       await txn.delete('flashcards', where: 'notebook_id = ?', whereArgs: [notebookId]);
       await txn.delete('notebooks', where: 'id = ?', whereArgs: [notebookId]);
     });
-  }
+    await NotebookSearchService.instance.deleteNotebook(notebookId);
+  });
 
   // ---- App Settings ----
 
