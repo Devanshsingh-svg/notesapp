@@ -123,13 +123,14 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
   int _audioPositionMs = 0;
   int _audioDurationMs = 0;
 
-  bool _isSaving = false;
+  bool _needsFullSave = false;
   bool _allowPop = false;
   bool _leavingWorkspace = false;
   bool _saveQueued = false;
   bool _dirtyActivePageOnly = false;
   Timer? _autosaveTimer;
   Future<void>? _pendingPageSave;
+  Future<void>? _pendingNotebookSave;
   final ValueNotifier<double> _zoomNotifier = ValueNotifier(1.0);
   final ValueNotifier<bool> _savingNotifier = ValueNotifier(false);
   final ValueNotifier<String?> _saveErrorNotifier = ValueNotifier(null);
@@ -166,9 +167,14 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
   @override
   void dispose() {
     _autosaveTimer?.cancel();
-    if (_dirtyActivePageOnly) {
+    if (_needsFullSave || _saveQueued || _dirtyActivePageOnly) {
       _notebook.modificationDate = DateTime.now();
-      unawaited(_repo.savePageOnly(_notebook, _activePage));
+      final save = _needsFullSave || _saveQueued
+          ? _repo.saveNotebook(_notebook)
+          : _repo.savePageOnly(_notebook, _activePage);
+      unawaited(save.catchError((Object error) {
+        debugPrint('Final workspace save failed: $error');
+      }));
     }
     _zoomNotifier.dispose();
     _savingNotifier.dispose();
@@ -236,7 +242,13 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
 
   Future<void> _flushDirtyPageSave() async {
     _autosaveTimer?.cancel();
-    // A second flush must wait for the first write before changing pages.
+    // A second flush must wait for all in-flight writes before changing pages.
+    final notebookSave = _pendingNotebookSave;
+    if (notebookSave != null) await notebookSave;
+    if (_needsFullSave) {
+      await _saveNotebook();
+      return;
+    }
     final pending = _pendingPageSave;
     if (pending != null) await pending;
     if (!_dirtyActivePageOnly) return;
@@ -247,10 +259,10 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     _pendingPageSave = save;
     try {
       await save;
-      _saveErrorNotifier.value = null;
+      if (mounted) _saveErrorNotifier.value = null;
     } catch (e) {
       _dirtyActivePageOnly = true;
-      _saveErrorNotifier.value = 'Save failed — tap to retry';
+      if (mounted) _saveErrorNotifier.value = 'Save failed — tap to retry';
       debugPrint('Autosave failed: $e');
       rethrow;
     } finally {
@@ -285,39 +297,64 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     });
   }
 
-  Future<void> _saveNotebook() async {
+  Future<void> _saveNotebook() {
     _autosaveTimer?.cancel();
-    final pending = _pendingPageSave;
-    if (pending != null) await pending;
-    if (!mounted) return;
-    if (_isSaving) {
+    _needsFullSave = true;
+    final running = _pendingNotebookSave;
+    if (running != null) {
       _saveQueued = true;
-      return;
+      return running;
     }
-    _savingNotifier.value = true;
-    _isSaving = true;
+    final save = _performNotebookSave();
+    _pendingNotebookSave = save;
+    return save.whenComplete(() {
+      if (identical(_pendingNotebookSave, save)) _pendingNotebookSave = null;
+    });
+  }
+
+  Future<void> _performNotebookSave() async {
+    if (mounted) _savingNotifier.value = true;
     try {
+      final pending = _pendingPageSave;
+      if (pending != null) await pending;
       do {
         _saveQueued = false;
+        _needsFullSave = false;
         _dirtyActivePageOnly = false;
         _notebook.modificationDate = DateTime.now();
         await _repo.saveNotebook(_notebook);
-        _saveErrorNotifier.value = null;
+        if (mounted) _saveErrorNotifier.value = null;
         try {
           await NotebookSearchService.instance.indexNotebook(_notebook);
         } catch (error) {
           debugPrint('Unable to update notebook search index: $error');
         }
         if (mounted) widget.onNotebookUpdated?.call();
-      } while (_saveQueued && mounted);
+      } while (_saveQueued);
     } catch (e) {
-      _dirtyActivePageOnly = true;
-      _saveErrorNotifier.value = 'Save failed — tap to retry';
+      // Retrying a failed structural update must write the entire notebook,
+      // not merely the active page (e.g. a failed reorder or audio save).
+      _needsFullSave = true;
+      if (mounted) _saveErrorNotifier.value = 'Save failed — tap to retry';
       debugPrint('Notebook save failed: $e');
       rethrow;
     } finally {
-      _isSaving = false;
-      if (mounted) _savingNotifier.value = _dirtyActivePageOnly;
+      if (mounted) {
+        _savingNotifier.value = _dirtyActivePageOnly || _needsFullSave;
+      }
+    }
+  }
+
+  Future<void> _retrySave() async {
+    try {
+      await _flushDirtyPageSave();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('Save failed. Your edits are still in memory.')),
+        );
+      }
     }
   }
 
@@ -1148,10 +1185,13 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     if (_isRunningOcr) return;
     setState(() => _isRunningOcr = true);
     try {
+      final page = _activePage;
+      final snapshot = List<Stroke>.of(page.strokes);
       final result = await HandwritingOcrService.instance
-          .recognizePageWithBlocks(_notebook, _activePage);
+          .recognizePageWithBlocks(_notebook, page);
+      if (!mounted || !identical(_activePage, page)) return;
       await _saveNotebook();
-      if (!mounted) return;
+      if (!mounted || !identical(_activePage, page)) return;
       if (result.fullText.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -1165,7 +1205,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
         );
         return;
       }
-      await _showOcrToFontDialog(result);
+      await _showOcrToFontDialog(result, page, snapshot);
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
@@ -1175,11 +1215,20 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     }
   }
 
-  Future<void> _showOcrToFontDialog(OcrPageResult result) async {
+  Future<void> _showOcrToFontDialog(
+    OcrPageResult result,
+    NotePage page,
+    List<Stroke> snapshot,
+  ) async {
     final textCtrl = TextEditingController(text: result.fullText);
     String selectedFont = _activeFontFamily;
     double fontSize = 22.0;
-    bool replaceStrokes = true;
+    // Default to preserving handwriting, including diagrams and raster OCR.
+    bool replaceStrokes = false;
+    final attributedIds = result
+        .matchingBlocks(snapshot, page.strokes)
+        .expand((block) => block.sourceStrokeIds)
+        .toSet();
 
     await showDialog(
       context: context,
@@ -1252,9 +1301,11 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                     contentPadding: EdgeInsets.zero,
                     dense: true,
                     value: replaceStrokes,
-                    title: const Text('Replace handwritten strokes'),
-                    onChanged: (v) =>
-                        setDialogState(() => replaceStrokes = v ?? true),
+                    title: const Text('Replace recognized handwriting only'),
+                    onChanged: attributedIds.isEmpty
+                        ? null
+                        : (v) =>
+                            setDialogState(() => replaceStrokes = v ?? false),
                   ),
                 ],
               ),
@@ -1284,9 +1335,16 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                   fontSize: fontSize,
                   colorHex: _activeColorHex,
                 );
-                _canvasKey.currentState?.applyOcrTextBlocks([
-                  block,
-                ], replaceStrokes: replaceStrokes);
+                if (mounted && identical(_activePage, page)) {
+                  // Revalidate after the user edits the text in the dialog.
+                  final currentIds = result
+                      .matchingBlocks(snapshot, page.strokes)
+                      .expand((block) => block.sourceStrokeIds)
+                      .toSet();
+                  _canvasKey.currentState?.applyOcrTextBlocks([
+                    block,
+                  ], replaceStrokeIds: replaceStrokes ? currentIds : const {});
+                }
                 Navigator.pop(ctx);
               },
               child: const Text('Convert to Text'),
@@ -1295,6 +1353,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
         ),
       ),
     );
+    textCtrl.dispose();
   }
 
   Future<void> _openFtsSearchDialog() async {
@@ -1481,7 +1540,15 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                         );
                       }
                     });
-                    _saveNotebook();
+                    unawaited(_saveNotebook().catchError((Object error) {
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                              content: Text(
+                                  'Could not save paper settings. Please retry.')),
+                        );
+                      }
+                    }));
                     Navigator.pop(ctx);
                   },
                   child: Text(
@@ -1754,11 +1821,11 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                           : null,
                                   onStrokeAudioSeek: (ms) =>
                                       _playRecording(seekMs: ms),
-                                  onStrokeAudioSeekWithRecording:
-                                      (recId, ms) => _playRecording(
-                                        recordingId: recId,
-                                        seekMs: ms,
-                                      ),
+                                  onStrokeAudioSeekWithRecording: (recId, ms) =>
+                                      _playRecording(
+                                    recordingId: recId,
+                                    seekMs: ms,
+                                  ),
                                   onSelectionChanged: (hasSel) => setState(
                                     () => _hasLassoSelection = hasSel,
                                   ),
@@ -1925,7 +1992,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                     builder: (_, syncing, __) {
                                       final failed = saveErr != null;
                                       final bg = failed
-                                          ? tokens.danger.withValues(alpha: 0.14)
+                                          ? tokens.danger
+                                              .withValues(alpha: 0.14)
                                           : (syncing
                                               ? tokens.accentSoft
                                               : tokens.success.withValues(
@@ -1945,11 +2013,10 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                               ? Icons.sync_rounded
                                               : Icons.check_circle_rounded);
                                       return InkWell(
-                                        borderRadius: BorderRadius.circular(999),
+                                        borderRadius:
+                                            BorderRadius.circular(999),
                                         onTap: failed
-                                            ? () => unawaited(
-                                                  _flushDirtyPageSave(),
-                                                )
+                                            ? () => unawaited(_retrySave())
                                             : null,
                                         child: Container(
                                           padding: const EdgeInsets.symmetric(

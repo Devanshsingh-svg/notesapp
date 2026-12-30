@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:google_mlkit_digital_ink_recognition/google_mlkit_digital_ink_recognition.dart'
     as ink_ml;
@@ -22,9 +23,14 @@ class RecognizedHandwritingBlock {
   final String text;
   final Rect worldRect;
 
+  /// Exact input stroke IDs used by the digital-ink recognition cluster.
+  /// Raster OCR has no reliable stroke attribution and leaves this empty.
+  final List<String> sourceStrokeIds;
+
   const RecognizedHandwritingBlock({
     required this.text,
     required this.worldRect,
+    this.sourceStrokeIds = const [],
   });
 }
 
@@ -72,7 +78,8 @@ class OcrSingleFlightScheduler<T> {
     return completer.future;
   }
 
-  Future<T?> _run(Future<T> Function() job, {required double queueWaitMs}) async {
+  Future<T?> _run(Future<T> Function() job,
+      {required double queueWaitMs}) async {
     _inFlight = true;
     lastQueueWaitMs = queueWaitMs;
     try {
@@ -139,6 +146,21 @@ class OcrPageResult {
   final bool usedDigitalInk;
   final OcrStageMetrics? metrics;
 
+  /// Return only fully attributed blocks whose original strokes still exist
+  /// unchanged. Never use geometric overlap to decide which ink to delete.
+  List<RecognizedHandwritingBlock> matchingBlocks(
+    List<Stroke> snapshot,
+    List<Stroke> current,
+  ) {
+    final originals = {for (final stroke in snapshot) stroke.id: stroke};
+    final live = {for (final stroke in current) stroke.id: stroke};
+    return blocks.where((block) {
+      return block.sourceStrokeIds.isNotEmpty &&
+          block.sourceStrokeIds.every((id) =>
+              originals.containsKey(id) && identical(originals[id], live[id]));
+    }).toList();
+  }
+
   const OcrPageResult({
     required this.fullText,
     required this.blocks,
@@ -156,6 +178,16 @@ class HandwritingOcrService {
   static const int maxRegionCacheEntries = 128;
 
   final LinkedHashMap<String, String> _regionCache = LinkedHashMap();
+  // Every native recognition path, including warmup and full-page scans,
+  // shares this FIFO. The live scheduler coalesces bursts before they enter it.
+  Future<void> _nativeRecognitionTail = Future.value();
+
+  Future<T> _serializeRecognition<T>(Future<T> Function() work) {
+    final next = _nativeRecognitionTail.then((_) => work());
+    _nativeRecognitionTail = next.then<void>((_) {}, onError: (Object _) {});
+    return next;
+  }
+
   final OcrSingleFlightScheduler<OcrPageResult> _provisionalScheduler =
       OcrSingleFlightScheduler<OcrPageResult>();
   final ValueNotifier<OcrPageResult?> provisionalResult =
@@ -368,12 +400,12 @@ class HandwritingOcrService {
           ink_ml.StrokePoint(x: 16, y: 40, t: 30),
         ]);
       final ink = ink_ml.Ink()..strokes.add(dummyStroke);
-      await _digitalInkRecognizer.recognize(
-        ink,
-        context: ink_ml.DigitalInkRecognitionContext(
-          writingArea: ink_ml.WritingArea(width: 160, height: 80),
-        ),
-      );
+      await _serializeRecognition(() => _digitalInkRecognizer.recognize(
+            ink,
+            context: ink_ml.DigitalInkRecognitionContext(
+              writingArea: ink_ml.WritingArea(width: 160, height: 80),
+            ),
+          ));
       _digitalInkWarmedUp = true;
     } catch (_) {
       // Non-fatal; first real recognition will initialize normally.
@@ -465,8 +497,10 @@ class HandwritingOcrService {
     if (strokes.isNotEmpty) {
       totalBounds = _unionBounds(strokes);
 
-      final contentW = math.max(totalBounds.width + padding * 2, minContentWidth);
-      final contentH = math.max(totalBounds.height + padding * 2, minContentHeight);
+      final contentW =
+          math.max(totalBounds.width + padding * 2, minContentWidth);
+      final contentH =
+          math.max(totalBounds.height + padding * 2, minContentHeight);
       scale = math.min(size.width / contentW, size.height / contentH);
 
       canvas.save();
@@ -533,12 +567,21 @@ class HandwritingOcrService {
         if (text.isEmpty) continue;
         final box = block.boundingBox;
         final worldRect = Rect.fromLTRB(
-          (box.left / rendered.scale) + rendered.totalBounds.left - rendered.padding,
-          (box.top / rendered.scale) + rendered.totalBounds.top - rendered.padding,
-          (box.right / rendered.scale) + rendered.totalBounds.left - rendered.padding,
-          (box.bottom / rendered.scale) + rendered.totalBounds.top - rendered.padding,
+          (box.left / rendered.scale) +
+              rendered.totalBounds.left -
+              rendered.padding,
+          (box.top / rendered.scale) +
+              rendered.totalBounds.top -
+              rendered.padding,
+          (box.right / rendered.scale) +
+              rendered.totalBounds.left -
+              rendered.padding,
+          (box.bottom / rendered.scale) +
+              rendered.totalBounds.top -
+              rendered.padding,
         );
-        blocks.add(RecognizedHandwritingBlock(text: text, worldRect: worldRect));
+        blocks
+            .add(RecognizedHandwritingBlock(text: text, worldRect: worldRect));
       }
 
       return OcrPageResult(
@@ -563,6 +606,27 @@ class HandwritingOcrService {
     String tempKey = 'live',
     double debounceMs = 0,
     double queueWaitMs = 0,
+  }) {
+    final snapshot = List<Stroke>.unmodifiable(strokes);
+    final queued = Stopwatch()..start();
+    return _serializeRecognition(() {
+      queued.stop();
+      return _recognizeStrokeSubset(
+        snapshot,
+        preContext: preContext,
+        tempKey: tempKey,
+        debounceMs: debounceMs,
+        queueWaitMs: queueWaitMs + queued.elapsedMicroseconds / 1000.0,
+      );
+    });
+  }
+
+  Future<OcrPageResult> _recognizeStrokeSubset(
+    List<Stroke> strokes, {
+    required String? preContext,
+    required String tempKey,
+    required double debounceMs,
+    required double queueWaitMs,
   }) async {
     if (strokes.isEmpty) {
       return const OcrPageResult(
@@ -615,12 +679,14 @@ class HandwritingOcrService {
           rankingMs += timings.rankingMs;
           cacheRegionResult(sig, text);
         }
-        if (text.isEmpty || _looksLikeNonTextMark(cluster, clusterBounds, text)) {
+        if (text.isEmpty ||
+            _looksLikeNonTextMark(cluster, clusterBounds, text)) {
           continue;
         }
         blocks.add(RecognizedHandwritingBlock(
           text: text,
           worldRect: clusterBounds,
+          sourceStrokeIds: List<String>.unmodifiable(cluster.map((s) => s.id)),
         ));
         runningPreContext = text;
       }
@@ -876,8 +942,9 @@ class HandwritingOcrService {
       var placed = false;
       for (final line in lines) {
         final lineBounds = _unionBounds(line);
-        final verticalOverlap = math.min(lineBounds.bottom, stroke.bounds.bottom) -
-            math.max(lineBounds.top, stroke.bounds.top);
+        final verticalOverlap =
+            math.min(lineBounds.bottom, stroke.bounds.bottom) -
+                math.max(lineBounds.top, stroke.bounds.top);
         final centerDy = (lineBounds.center.dy - stroke.bounds.center.dy).abs();
         if (verticalOverlap > 6.0 || centerDy <= lineThreshold) {
           line.add(stroke);
@@ -891,8 +958,7 @@ class HandwritingOcrService {
     }
 
     // Order lines top-to-bottom and split huge horizontal gaps within a line.
-    lines.sort((a, b) =>
-        _unionBounds(a).top.compareTo(_unionBounds(b).top));
+    lines.sort((a, b) => _unionBounds(a).top.compareTo(_unionBounds(b).top));
 
     final result = <List<Stroke>>[];
     for (final line in lines) {
@@ -943,8 +1009,10 @@ class HandwritingOcrService {
     Notebook notebook,
     NotePage page,
   ) async {
-    final existingBlocksText =
-        page.textBlocks.map((b) => b.text.trim()).where((t) => t.isNotEmpty).join('\n');
+    final existingBlocksText = page.textBlocks
+        .map((b) => b.text.trim())
+        .where((t) => t.isNotEmpty)
+        .join('\n');
 
     if (page.strokes.isEmpty) {
       page.searchableText = existingBlocksText;
@@ -956,10 +1024,22 @@ class HandwritingOcrService {
       );
     }
 
+    final snapshot = List<Stroke>.of(page.strokes);
     final result = await recognizeStrokeSubset(
-      page.strokes,
+      snapshot,
       tempKey: page.id,
     );
+    // An edit or deletion during recognition must not republish stale text.
+    if (!notebook.pages.contains(page) ||
+        !listEquals(snapshot, page.strokes) ||
+        existingBlocksText !=
+            page.textBlocks
+                .map((b) => b.text.trim())
+                .where((t) => t.isNotEmpty)
+                .join('\n')) {
+      return const OcrPageResult(
+          fullText: '', blocks: [], strokesBounds: Rect.zero);
+    }
 
     page.searchableText = [result.fullText, existingBlocksText]
         .where((s) => s.isNotEmpty)

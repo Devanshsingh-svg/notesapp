@@ -29,6 +29,54 @@ void main() {
         ),
       );
 
+  testWidgets('precision eraser can erase surviving split fragments and undo',
+      (tester) async {
+    final key = GlobalKey<InfiniteNoteCanvasState>();
+    final note = page('precision-erase');
+    note.strokes.add(Stroke(
+      id: 'original',
+      points: List.generate(
+          9,
+          (i) => StrokePoint(
+                x: 120.0 + i * 20,
+                y: 200,
+                pressure: 0.6,
+                timestamp: i.toDouble(),
+              )),
+      colorHex: '#222222',
+      lineWidth: 3,
+      toolType: 'gel',
+      timestamp: 0,
+    ));
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: InfiniteNoteCanvas(
+      key: key,
+      page: note,
+      toolMode: CanvasToolMode.precisionEraser,
+      selectedColorHex: '#222222',
+      lineWidth: 3,
+      eraserSize: 12,
+      inputMode: DrawingInputMode.universalStylus,
+      simulatedTiltDegrees: 90,
+      onHistoryChanged: () {},
+    ))));
+    await tester.tapAt(const Offset(200, 200));
+    await tester.pump();
+    expect(note.strokes.map((stroke) => stroke.points.length), [4, 4]);
+    await tester.tapAt(const Offset(120, 200));
+    await tester.pump();
+    expect(note.strokes.map((stroke) => stroke.points.length), [3, 4]);
+    key.currentState!.undo();
+    await tester.pump();
+    expect(note.strokes.map((stroke) => stroke.points.length), [4, 4]);
+    key.currentState!.undo();
+    await tester.pump();
+    expect(note.strokes.single.id, 'original');
+    expect(note.strokes.single.points.length, 9);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('stylus-only input rejects finger ink on the first frame',
       (tester) async {
     final key = GlobalKey<InfiniteNoteCanvasState>();
@@ -73,7 +121,8 @@ void main() {
     final note = page('draw_no_inertia');
     await tester
         .pumpWidget(canvas(key, note, DrawingInputMode.universalStylus));
-    await tester.flingFrom(const Offset(200, 200), const Offset(250, 120), 1200);
+    await tester.flingFrom(
+        const Offset(200, 200), const Offset(250, 120), 1200);
     await tester.pump(const Duration(milliseconds: 250));
     await tester.dragFrom(const Offset(200, 200), const Offset(80, 0));
     await tester.pump();

@@ -1,3 +1,4 @@
+import 'dart:ui';
 import 'dart:async';
 
 import 'package:custom_note_app/models/notebook_models.dart';
@@ -16,6 +17,32 @@ void main() {
         toolType: 'gel',
         timestamp: 1.0,
       );
+
+  test('conversion only replaces fully attributed and unchanged strokes', () {
+    final a = makeStroke('a', 10, 20);
+    final b = makeStroke('b', 20, 20);
+    final nearby = makeStroke('diagram', 30, 20);
+    final result = OcrPageResult(
+      fullText: 'hello',
+      strokesBounds: const Rect.fromLTWH(0, 0, 100, 100),
+      blocks: const [
+        RecognizedHandwritingBlock(
+          text: 'hello',
+          worldRect: Rect.fromLTWH(0, 0, 100, 100),
+          sourceStrokeIds: ['a', 'b'],
+        ),
+        RecognizedHandwritingBlock(
+          text: 'raster',
+          worldRect: Rect.fromLTWH(0, 0, 100, 100),
+        ),
+      ],
+    );
+    final safe = result.matchingBlocks([a, b], [a, b, nearby]);
+    expect(safe.single.sourceStrokeIds, ['a', 'b']);
+    expect(result.matchingBlocks([a, b], [a, nearby]), isEmpty);
+    expect(
+        result.matchingBlocks([a, b], [a, makeStroke('b', 30, 20)]), isEmpty);
+  });
 
   group('OcrSingleFlightScheduler', () {
     test('coalesces concurrent bursts so only first and latest run', () async {
