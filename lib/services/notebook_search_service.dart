@@ -98,17 +98,13 @@ class NotebookSearchService {
         });
       }
     } else {
-      await db.insert(
-        'page_search_fallback',
-        {
-          'notebook_id': notebook.id,
-          'page_id': page.id,
-          'page_index': page.pageIndex,
-          'notebook_title': notebook.title,
-          'content': body,
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      await db.insert('page_search_fallback', {
+        'notebook_id': notebook.id,
+        'page_id': page.id,
+        'page_index': page.pageIndex,
+        'notebook_title': notebook.title,
+        'content': body,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
   }
 
@@ -124,13 +120,10 @@ class NotebookSearchService {
 
     final db = await database;
     if (_ftsAvailable) {
-      final tokens = cleaned
-          .split(RegExp(r'\s+'))
-          .where((t) => t.isNotEmpty)
-          .map((t) => '$t*')
-          .join(' ');
+      final tokens = buildPrefixQuery(rawQuery);
 
-      final rows = await db.rawQuery('''
+      final rows = await db.rawQuery(
+        '''
         SELECT
           notebook_id,
           notebook_title,
@@ -141,16 +134,20 @@ class NotebookSearchService {
         WHERE page_search_fts MATCH ?
         ORDER BY rank
         LIMIT 30
-      ''', [tokens]);
+      ''',
+        [tokens],
+      );
 
       return rows
-          .map((r) => SearchHit(
-                notebookId: r['notebook_id'] as String? ?? '',
-                notebookTitle: r['notebook_title'] as String? ?? 'Notebook',
-                pageId: r['page_id'] as String? ?? '',
-                pageIndex: (r['page_index'] as num?)?.toInt() ?? 0,
-                snippet: (r['snip'] as String? ?? '').trim(),
-              ))
+          .map(
+            (r) => SearchHit(
+              notebookId: r['notebook_id'] as String? ?? '',
+              notebookTitle: r['notebook_title'] as String? ?? 'Notebook',
+              pageId: r['page_id'] as String? ?? '',
+              pageIndex: (r['page_index'] as num?)?.toInt() ?? 0,
+              snippet: (r['snip'] as String? ?? '').trim(),
+            ),
+          )
           .toList();
     } else {
       final rows = await db.query(
@@ -160,14 +157,24 @@ class NotebookSearchService {
         limit: 30,
       );
       return rows
-          .map((r) => SearchHit(
-                notebookId: r['notebook_id'] as String? ?? '',
-                notebookTitle: r['notebook_title'] as String? ?? 'Notebook',
-                pageId: r['page_id'] as String? ?? '',
-                pageIndex: (r['page_index'] as num?)?.toInt() ?? 0,
-                snippet: r['content'] as String? ?? '',
-              ))
+          .map(
+            (r) => SearchHit(
+              notebookId: r['notebook_id'] as String? ?? '',
+              notebookTitle: r['notebook_title'] as String? ?? 'Notebook',
+              pageId: r['page_id'] as String? ?? '',
+              pageIndex: (r['page_index'] as num?)?.toInt() ?? 0,
+              snippet: r['content'] as String? ?? '',
+            ),
+          )
           .toList();
     }
   }
+
+  /// Treat user input as literal prefix terms, never as FTS operators.
+  static String buildPrefixQuery(String input) => input
+      .trim()
+      .split(RegExp(r'\s+'))
+      .where((term) => term.isNotEmpty)
+      .map((term) => '"${term.replaceAll('"', '""')}"*')
+      .join(' ');
 }
