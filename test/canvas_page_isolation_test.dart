@@ -65,4 +65,22 @@ void main() {
     expect(first.strokes, isEmpty);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+      'fast single-finger drawing in universal stylus mode does not pan camera',
+      (tester) async {
+    final key = GlobalKey<InfiniteNoteCanvasState>();
+    final note = page('draw_no_inertia');
+    await tester
+        .pumpWidget(canvas(key, note, DrawingInputMode.universalStylus));
+    await tester.flingFrom(const Offset(200, 200), const Offset(250, 120), 1200);
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.dragFrom(const Offset(200, 200), const Offset(80, 0));
+    await tester.pump();
+    expect(note.strokes.length, 2);
+    final secondFirstPt = note.strokes.last.points.first;
+    expect(secondFirstPt.x, closeTo(200, 2));
+    expect(secondFirstPt.y, closeTo(200, 2));
+    await tester.pumpWidget(const SizedBox());
+  });
 }

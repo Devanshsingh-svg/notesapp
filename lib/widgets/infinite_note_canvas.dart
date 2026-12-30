@@ -219,6 +219,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   Offset _focalStart = Offset.zero;
   Offset _offsetStart = Offset.zero;
   double _zoomStart = 1.0;
+  bool _isScalingOrPanning = false;
   Size _screenSize = Size.zero;
 
   // Mutable hot-path active stroke buffer (zero per-move list/Stroke allocation)
@@ -374,6 +375,9 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       _undoStack.clear();
       _redoStack.clear();
       clearSelection();
+      _panInertiaCtrl.stop();
+      _isScalingOrPanning = false;
+      _pendingTiles.removeWhere((k) => k.pageId == oldWidget.page.id);
       _tileCache.disposePage(oldWidget.page.id);
     }
     if (oldWidget.page.id != widget.page.id ||
@@ -2828,16 +2832,19 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
           onScaleStart: (details) {
             if (widget.inputMode == DrawingInputMode.universalStylus &&
                 details.pointerCount < 2) {
+              _isScalingOrPanning = false;
               return;
             }
+            _isScalingOrPanning = true;
             _panInertiaCtrl.stop();
             _focalStart = details.localFocalPoint;
             _offsetStart = _cameraOffset;
             _zoomStart = _zoom;
           },
           onScaleUpdate: (details) {
-            if (widget.inputMode == DrawingInputMode.universalStylus &&
-                details.pointerCount < 2) {
+            if (!_isScalingOrPanning ||
+                (widget.inputMode == DrawingInputMode.universalStylus &&
+                    details.pointerCount < 2)) {
               return;
             }
             final newZoom = (_zoomStart * details.scale).clamp(0.25, 5.0);
@@ -2848,6 +2855,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
             widget.onZoomChanged?.call(newZoom);
           },
           onScaleEnd: (details) {
+            if (!_isScalingOrPanning) return;
+            _isScalingOrPanning = false;
             _scheduleDebouncedZoomTiles();
             if (details.pointerCount == 0 &&
                 details.velocity.pixelsPerSecond.distance > 120) {

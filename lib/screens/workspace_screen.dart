@@ -1306,6 +1306,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                     final res = await NotebookSearchService.instance.search(
                       val,
                     );
+                    if (!ctx.mounted) return;
                     setDialogState(() => hits = res);
                   },
                 ),
