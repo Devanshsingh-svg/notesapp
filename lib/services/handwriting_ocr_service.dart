@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
 import 'dart:math' as math;
@@ -29,24 +30,106 @@ class RecognizedHandwritingBlock {
 
 enum OcrModelState { idle, downloading, ready, unavailable, error }
 
+class OcrRequestToken {
+  final String pageId;
+  final int revision;
+
+  const OcrRequestToken({required this.pageId, required this.revision});
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is OcrRequestToken &&
+          pageId == other.pageId &&
+          revision == other.revision;
+
+  @override
+  int get hashCode => Object.hash(pageId, revision);
+}
+
+/// Ensures at most one recognition job runs at a time, coalescing bursts of
+/// incoming requests into the latest snapshot and measuring queue wait time.
+class OcrSingleFlightScheduler<T> {
+  bool _inFlight = false;
+  Future<T> Function()? _pendingJob;
+  Completer<T?>? _pendingCompleter;
+  DateTime? _pendingEnqueuedAt;
+  double lastQueueWaitMs = 0;
+
+  bool get isRunning => _inFlight;
+
+  Future<T?> schedule(Future<T> Function() job) {
+    final now = DateTime.now();
+    if (!_inFlight) {
+      return _run(job, queueWaitMs: 0);
+    }
+    // Coalesce: supersede any waiting request (complete superseded caller with null).
+    _pendingCompleter?.complete(null);
+    final completer = Completer<T?>();
+    _pendingJob = job;
+    _pendingCompleter = completer;
+    _pendingEnqueuedAt = now;
+    return completer.future;
+  }
+
+  Future<T?> _run(Future<T> Function() job, {required double queueWaitMs}) async {
+    _inFlight = true;
+    lastQueueWaitMs = queueWaitMs;
+    try {
+      return await job();
+    } finally {
+      _inFlight = false;
+      final nextJob = _pendingJob;
+      final nextCompleter = _pendingCompleter;
+      final enqueuedAt = _pendingEnqueuedAt;
+      _pendingJob = null;
+      _pendingCompleter = null;
+      _pendingEnqueuedAt = null;
+      if (nextJob != null && nextCompleter != null) {
+        final waitMs = enqueuedAt == null
+            ? 0.0
+            : DateTime.now().difference(enqueuedAt).inMicroseconds / 1000.0;
+        _run(nextJob, queueWaitMs: waitMs).then(
+          nextCompleter.complete,
+          onError: nextCompleter.completeError,
+        );
+      }
+    }
+  }
+}
+
 class OcrStageMetrics {
+  final double debounceMs;
+  final double queueWaitMs;
   final double modelReadinessMs;
   final double preprocessMs;
   final double inferenceMs;
   final double rankingMs;
   final bool usedDigitalInk;
   final int clusterCount;
+  final int cacheHits;
+  final int cacheMisses;
 
   const OcrStageMetrics({
+    this.debounceMs = 0,
+    this.queueWaitMs = 0,
     this.modelReadinessMs = 0,
     this.preprocessMs = 0,
     this.inferenceMs = 0,
     this.rankingMs = 0,
     this.usedDigitalInk = false,
     this.clusterCount = 0,
+    this.cacheHits = 0,
+    this.cacheMisses = 0,
   });
 
-  double get totalMs => modelReadinessMs + preprocessMs + inferenceMs + rankingMs;
+  double get totalMs =>
+      debounceMs +
+      queueWaitMs +
+      modelReadinessMs +
+      preprocessMs +
+      inferenceMs +
+      rankingMs;
 }
 
 class OcrPageResult {
@@ -70,6 +153,123 @@ class HandwritingOcrService {
   static final HandwritingOcrService instance = HandwritingOcrService._();
 
   static const String _inkModelTag = 'en-US';
+  static const int maxRegionCacheEntries = 128;
+
+  final LinkedHashMap<String, String> _regionCache = LinkedHashMap();
+  final OcrSingleFlightScheduler<OcrPageResult> _provisionalScheduler =
+      OcrSingleFlightScheduler<OcrPageResult>();
+  final ValueNotifier<OcrPageResult?> provisionalResult =
+      ValueNotifier<OcrPageResult?>(null);
+  OcrRequestToken? _latestRequestedToken;
+
+  int get regionCacheLength => _regionCache.length;
+
+  void clearRegionCache() => _regionCache.clear();
+
+  /// Deterministic signature for a stroke cluster so unchanged regions hit cache.
+  static String computeClusterSignature(
+    List<Stroke> cluster, {
+    String? preContext,
+  }) {
+    final buf = StringBuffer();
+    if (preContext != null && preContext.isNotEmpty) {
+      buf.write('ctx:${preContext.hashCode}|');
+    }
+    for (final s in cluster) {
+      buf.write(
+        '${s.id}:${s.points.length}:'
+        '${s.bounds.left.round()},${s.bounds.top.round()},'
+        '${s.bounds.right.round()},${s.bounds.bottom.round()};',
+      );
+    }
+    return buf.toString();
+  }
+
+  /// Stores [value] in the bounded LRU region cache.
+  void cacheRegionResult(String signature, String value) {
+    _regionCache.remove(signature);
+    _regionCache[signature] = value;
+    while (_regionCache.length > maxRegionCacheEntries) {
+      _regionCache.remove(_regionCache.keys.first);
+    }
+  }
+
+  /// Reads [signature] from the LRU region cache and promotes it to MRU.
+  String? lookupRegionCache(String signature) {
+    final hit = _regionCache.remove(signature);
+    if (hit != null) {
+      _regionCache[signature] = hit;
+    }
+    return hit;
+  }
+
+  /// Exact character error rate (Levenshtein distance / reference length).
+  static double computeCharacterErrorRate(String reference, String hypothesis) {
+    final ref = reference.trim();
+    final hyp = hypothesis.trim();
+    if (ref.isEmpty) return hyp.isEmpty ? 0.0 : 1.0;
+    return _levenshtein(ref.runes.toList(), hyp.runes.toList()) / ref.length;
+  }
+
+  /// Exact word error rate (Levenshtein distance over whitespace-split words).
+  static double computeWordErrorRate(String reference, String hypothesis) {
+    final ref = reference.trim().isEmpty
+        ? <String>[]
+        : reference.trim().split(RegExp(r'\s+'));
+    final hyp = hypothesis.trim().isEmpty
+        ? <String>[]
+        : hypothesis.trim().split(RegExp(r'\s+'));
+    if (ref.isEmpty) return hyp.isEmpty ? 0.0 : 1.0;
+    return _levenshtein(ref, hyp) / ref.length;
+  }
+
+  static int _levenshtein<E>(List<E> a, List<E> b) {
+    if (a.isEmpty) return b.length;
+    if (b.isEmpty) return a.length;
+    var prev = List<int>.generate(b.length + 1, (i) => i);
+    var curr = List<int>.filled(b.length + 1, 0);
+    for (var i = 1; i <= a.length; i++) {
+      curr[0] = i;
+      for (var j = 1; j <= b.length; j++) {
+        final cost = a[i - 1] == b[j - 1] ? 0 : 1;
+        final del = prev[j] + 1;
+        final ins = curr[j - 1] + 1;
+        final sub = prev[j - 1] + cost;
+        curr[j] = math.min(math.min(del, ins), sub);
+      }
+      final tmp = prev;
+      prev = curr;
+      curr = tmp;
+    }
+    return prev[b.length];
+  }
+
+  /// Schedules incremental provisional recognition (single-flight + coalesced)
+  /// without mutating or replacing any ink strokes. Stale completions are
+  /// rejected when [token] no longer matches [_latestRequestedToken].
+  Future<OcrPageResult?> recognizeIncrementalProvisional({
+    required OcrRequestToken token,
+    required List<Stroke> strokesSnapshot,
+    double debounceMs = 0,
+    String? preContext,
+  }) async {
+    _latestRequestedToken = token;
+    final res = await _provisionalScheduler.schedule(() async {
+      final result = await recognizeStrokeSubset(
+        strokesSnapshot,
+        preContext: preContext,
+        tempKey: 'prov_${token.pageId}_${token.revision}',
+        debounceMs: debounceMs,
+        queueWaitMs: _provisionalScheduler.lastQueueWaitMs,
+      );
+      return result;
+    });
+    if (res == null || _latestRequestedToken != token) {
+      return null;
+    }
+    provisionalResult.value = res;
+    return res;
+  }
 
   final TextRecognizer _visionRecognizer =
       TextRecognizer(script: TextRecognitionScript.latin);
@@ -315,6 +515,8 @@ class HandwritingOcrService {
     List<Stroke> strokes, {
     String? preContext,
     String tempKey = 'live',
+    double debounceMs = 0,
+    double queueWaitMs = 0,
   }) async {
     if (strokes.isEmpty) {
       return const OcrPageResult(
@@ -337,21 +539,36 @@ class HandwritingOcrService {
       double preprocessMs = prepSw.elapsedMicroseconds / 1000.0;
       double inferenceMs = 0;
       double rankingMs = 0;
+      int cacheHits = 0;
+      int cacheMisses = 0;
       final blocks = <RecognizedHandwritingBlock>[];
       var runningPreContext = preContext;
 
       for (final cluster in clusters) {
         final clusterBounds = _unionBounds(cluster);
-        final timings = _ClusterTimings();
-        final text = await _recognizeClusterDigitalInk(
+        final sig = computeClusterSignature(
           cluster,
-          clusterBounds,
           preContext: runningPreContext,
-          timings: timings,
         );
-        preprocessMs += timings.preprocessMs;
-        inferenceMs += timings.inferenceMs;
-        rankingMs += timings.rankingMs;
+        final cached = lookupRegionCache(sig);
+        final String text;
+        if (cached != null) {
+          cacheHits++;
+          text = cached;
+        } else {
+          cacheMisses++;
+          final timings = _ClusterTimings();
+          text = await _recognizeClusterDigitalInk(
+            cluster,
+            clusterBounds,
+            preContext: runningPreContext,
+            timings: timings,
+          );
+          preprocessMs += timings.preprocessMs;
+          inferenceMs += timings.inferenceMs;
+          rankingMs += timings.rankingMs;
+          cacheRegionResult(sig, text);
+        }
         if (text.isEmpty || _looksLikeNonTextMark(cluster, clusterBounds, text)) {
           continue;
         }
@@ -363,12 +580,16 @@ class HandwritingOcrService {
       }
 
       final metrics = OcrStageMetrics(
+        debounceMs: debounceMs,
+        queueWaitMs: queueWaitMs,
         modelReadinessMs: readinessMs,
         preprocessMs: preprocessMs,
         inferenceMs: inferenceMs,
         rankingMs: rankingMs,
         usedDigitalInk: true,
         clusterCount: clusters.length,
+        cacheHits: cacheHits,
+        cacheMisses: cacheMisses,
       );
       lastMetrics.value = metrics;
 
