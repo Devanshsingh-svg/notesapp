@@ -38,13 +38,14 @@ class MainActivity : FlutterActivity() {
                     "renderPdfPages" -> {
                         val pdfPath = call.argument<String>("pdfPath")
                         val outDir = call.argument<String>("outputDir")
+                        val maxPages = call.argument<Int>("maxPages")
                         if (pdfPath == null || outDir == null) {
                             result.error("ARG_ERROR", "Missing pdfPath or outputDir", null)
                             return@setMethodCallHandler
                         }
                         Thread {
                             try {
-                                val paths = renderPdfToPngs(pdfPath, outDir)
+                                val paths = renderPdfToPngs(pdfPath, outDir, maxPages)
                                 runOnUiThread { result.success(paths) }
                             } catch (e: Exception) {
                                 runOnUiThread {
@@ -203,7 +204,11 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun renderPdfToPngs(pdfPath: String, outputDirPath: String): List<String> {
+    private fun renderPdfToPngs(
+        pdfPath: String,
+        outputDirPath: String,
+        requestedMaxPages: Int? = null
+    ): List<String> {
         val outDir = File(outputDirPath)
         outDir.mkdirs()
         val pdfFile = File(pdfPath)
@@ -211,8 +216,12 @@ class MainActivity : FlutterActivity() {
         val renderer = PdfRenderer(pfd)
         val paths = mutableListOf<String>()
         try {
-            val maxPages = renderer.pageCount.coerceAtMost(40)
-            for (i in 0 until maxPages) {
+            val pageLimit = if (requestedMaxPages != null && requestedMaxPages > 0) {
+                renderer.pageCount.coerceAtMost(requestedMaxPages)
+            } else {
+                renderer.pageCount
+            }
+            for (i in 0 until pageLimit) {
                 val page = renderer.openPage(i)
                 val targetWidth = (page.width * 2).coerceIn(720, 1600)
                 val targetHeight = ((page.height.toDouble() / page.width.coerceAtLeast(1)) * targetWidth).toInt().coerceAtLeast(100)

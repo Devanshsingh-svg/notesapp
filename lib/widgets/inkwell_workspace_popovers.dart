@@ -1063,6 +1063,8 @@ Future<void> _performExport({
   for (int i = 0; i < pagesToRender.length; i++) {
     final pngBytes = await _renderExportPagePng(
       pagesToRender[i],
+      pageSize: notebook.pageSize,
+      isLandscape: notebook.isLandscape,
       includeBackground: includeBackground,
     );
     if (pngBytes == null) continue;
@@ -1091,22 +1093,37 @@ Future<void> _performExport({
   await Share.shareXFiles([XFile(pdfPath)], text: '${notebook.title}.pdf');
 }
 
+Size _exportDimensionsForPage(String pageSize, bool isLandscape) {
+  final base = switch (pageSize.toLowerCase()) {
+    'letter' => const Size(1275, 1650),
+    'legal' => const Size(1275, 2100),
+    'a5' => const Size(874, 1240),
+    _ => const Size(1240, 1754), // A4 @ ~150 dpi
+  };
+  return isLandscape ? Size(base.height, base.width) : base;
+}
+
 Future<List<int>?> _renderExportPagePng(
   NotePage page, {
+  String pageSize = 'A4',
+  bool isLandscape = false,
   required bool includeBackground,
 }) async {
-  const double width = 1240;
-  const double height = 1754;
+  final exportSize = _exportDimensionsForPage(pageSize, isLandscape);
+  final double width = exportSize.width;
+  final double height = exportSize.height;
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
 
   final bg = includeBackground
       ? colorFromHex(page.paperConfig.backgroundColorHex, fallback: Colors.white)
       : Colors.white;
-  canvas.drawRect(const Rect.fromLTWH(0, 0, width, height), Paint()..color = bg);
+  canvas.drawRect(Rect.fromLTWH(0, 0, width, height), Paint()..color = bg);
 
   canvas.save();
-  const double worldScale = width / 840.0;
+  final double worldScale = width / (isLandscape ? 1120.0 : 840.0);
+  final double worldWidth = width / worldScale;
+  final double worldHeight = height / worldScale;
   canvas.scale(worldScale, worldScale);
 
   if (includeBackground &&
@@ -1123,7 +1140,7 @@ Future<List<int>?> _renderExportPagePng(
           canvas.drawImageRect(
             bgImg,
             Rect.fromLTWH(0, 0, bgImg.width.toDouble(), bgImg.height.toDouble()),
-            const Rect.fromLTWH(0, 0, 840, height / worldScale),
+            Rect.fromLTWH(0, 0, worldWidth, worldHeight),
             Paint()..filterQuality = FilterQuality.medium,
           );
         } finally {
@@ -1136,7 +1153,7 @@ Future<List<int>?> _renderExportPagePng(
   } else if (includeBackground) {
     drawPaperPattern(
       canvas,
-      const Rect.fromLTWH(0, 0, 840, height / worldScale),
+      Rect.fromLTWH(0, 0, worldWidth, worldHeight),
       page.paperConfig,
       zoom: 1.0,
     );
@@ -1151,6 +1168,22 @@ Future<List<int>?> _renderExportPagePng(
       ui.decodeImageFromList(imgBytes, completer.complete);
       final decoded = await completer.future;
       try {
+        final dst = Rect.fromLTWH(item.x, item.y, item.width, item.height);
+        canvas.save();
+        if (item.rotationRad != 0.0) {
+          final c = dst.center;
+          canvas.translate(c.dx, c.dy);
+          canvas.rotate(item.rotationRad);
+          canvas.translate(-c.dx, -c.dy);
+        }
+        final paint = Paint()
+          ..filterQuality = FilterQuality.medium
+          ..color = Color.fromRGBO(
+            255,
+            255,
+            255,
+            item.opacity.clamp(0.0, 1.0),
+          );
         canvas.drawImageRect(
           decoded,
           Rect.fromLTWH(
@@ -1159,9 +1192,10 @@ Future<List<int>?> _renderExportPagePng(
             decoded.width.toDouble(),
             decoded.height.toDouble(),
           ),
-          Rect.fromLTWH(item.x, item.y, item.width, item.height),
-          Paint()..filterQuality = FilterQuality.medium,
+          dst,
+          paint,
         );
+        canvas.restore();
       } finally {
         decoded.dispose();
       }
