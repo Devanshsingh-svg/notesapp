@@ -303,6 +303,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   final List<String> _pendingAutoConvertIds = [];
   Timer? _autoConvertTimer;
   bool _isAutoConverting = false;
+  int _ocrRevision = 0;
+  double _lastAutoConvertDebounceMs = 0;
 
   bool get canUndo => _undoStack.isNotEmpty;
   bool get canRedo => _redoStack.isNotEmpty;
@@ -357,6 +359,10 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   @override
   void dispose() {
     _autoConvertTimer?.cancel();
+    _ocrRevision++;
+    HandwritingOcrService.instance.invalidatePendingProvisional(
+      pageId: widget.page.id,
+    );
     _laserClearTimer?.cancel();
     _holdStillTimer?.cancel();
     _zoomDebounceTimer?.cancel();
@@ -390,6 +396,10 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         (oldWidget.autoConvertToFont && !widget.autoConvertToFont)) {
       _autoConvertTimer?.cancel();
       _pendingAutoConvertIds.clear();
+      _ocrRevision++;
+      HandwritingOcrService.instance.invalidatePendingProvisional(
+        pageId: oldWidget.page.id,
+      );
     }
     if (oldWidget.page.id != widget.page.id ||
         oldWidget.toolMode != widget.toolMode) {
@@ -669,6 +679,10 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     final sw = Stopwatch()..start();
     _autoConvertTimer?.cancel();
     _pendingAutoConvertIds.clear();
+    _ocrRevision++;
+    HandwritingOcrService.instance.invalidatePendingProvisional(
+      pageId: widget.page.id,
+    );
     clearSelection();
     final entry = _undoStack.removeLast();
     if (entry.isSnapshot) {
@@ -727,6 +741,10 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     final sw = Stopwatch()..start();
     _autoConvertTimer?.cancel();
     _pendingAutoConvertIds.clear();
+    _ocrRevision++;
+    HandwritingOcrService.instance.invalidatePendingProvisional(
+      pageId: widget.page.id,
+    );
     clearSelection();
     final entry = _redoStack.removeLast();
     if (entry.isSnapshot) {
@@ -1108,11 +1126,15 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         .where((s) => _selectedStrokeIds.contains(s.id))
         .toList();
     if (selectedStrokes.isNotEmpty) {
-      final ocr = await HandwritingOcrService.instance.recognizeStrokeSubset(
-        selectedStrokes,
-        tempKey: '${widget.page.id}_flashcard',
+      final token = OcrRequestToken(
+        pageId: widget.page.id,
+        revision: ++_ocrRevision,
       );
-      if (ocr.fullText.trim().isNotEmpty) {
+      final ocr = await HandwritingOcrService.instance.recognizeCoordinated(
+        token: token,
+        strokesSnapshot: List<Stroke>.from(selectedStrokes),
+      );
+      if (ocr != null && ocr.fullText.trim().isNotEmpty) {
         parts.add(ocr.fullText.trim());
       }
     }
@@ -1216,16 +1238,27 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   }
 
   Future<String> convertSelectionToFont(String fontFamily) async {
+    final startPageId = widget.page.id;
+    final token = OcrRequestToken(
+      pageId: startPageId,
+      revision: ++_ocrRevision,
+    );
     final selectedStrokes = widget.page.strokes
         .where((s) => _selectedStrokeIds.contains(s.id))
         .toList();
     if (selectedStrokes.isEmpty) return '';
 
-    final result = await HandwritingOcrService.instance.recognizeStrokeSubset(
-      selectedStrokes,
-      tempKey: '${widget.page.id}_lasso',
+    final result = await HandwritingOcrService.instance.recognizeCoordinated(
+      token: token,
+      strokesSnapshot: List<Stroke>.from(selectedStrokes),
     );
-    if (!mounted || result.fullText.isEmpty) return '';
+    if (!mounted ||
+        result == null ||
+        result.fullText.isEmpty ||
+        widget.page.id != startPageId ||
+        _ocrRevision != token.revision) {
+      return '';
+    }
 
     _pushUndoSnapshot();
     for (final s in selectedStrokes) {
@@ -2085,14 +2118,15 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
           final ready = HandwritingOcrService.instance.digitalInkReady.value;
           final int delayMs;
           if (!ready) {
-            delayMs = 1150;
-          } else if (isStylus) {
-            delayMs = 620;
-          } else if (stroke.bounds.width >= 90.0) {
-            delayMs = 720;
-          } else {
             delayMs = 900;
+          } else if (isStylus) {
+            delayMs = 420;
+          } else if (stroke.bounds.width >= 90.0) {
+            delayMs = 520;
+          } else {
+            delayMs = 600;
           }
+          _lastAutoConvertDebounceMs = delayMs.toDouble();
           _autoConvertTimer?.cancel();
           _autoConvertTimer =
               Timer(Duration(milliseconds: delayMs), _runAutoConvert);
@@ -2448,6 +2482,11 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     }
     if (_pendingAutoConvertIds.isEmpty) return;
 
+    final startPageId = widget.page.id;
+    final token = OcrRequestToken(
+      pageId: startPageId,
+      revision: ++_ocrRevision,
+    );
     final pendingIds = Set<String>.from(_pendingAutoConvertIds);
     final pendingStrokes =
         widget.page.strokes.where((s) => pendingIds.contains(s.id)).toList();
@@ -2462,46 +2501,63 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       final preContext = widget.page.textBlocks.isNotEmpty
           ? widget.page.textBlocks.last.text
           : null;
-      final result = await HandwritingOcrService.instance.recognizeStrokeSubset(
-        pendingStrokes,
+      final result = await HandwritingOcrService.instance.recognizeCoordinated(
+        token: token,
+        strokesSnapshot: List<Stroke>.from(pendingStrokes),
+        debounceMs: _lastAutoConvertDebounceMs,
         preContext: preContext,
-        tempKey: widget.page.id,
       );
-      if (!mounted || result.fullText.isEmpty) return;
+      if (!mounted ||
+          result == null ||
+          result.fullText.isEmpty ||
+          widget.page.id != startPageId ||
+          _ocrRevision != token.revision) {
+        return;
+      }
 
-      final stillPresent =
-          widget.page.strokes.any((s) => pendingIds.contains(s.id));
-      if (!stillPresent) return;
+      final presentById = {
+        for (final s in widget.page.strokes)
+          if (pendingIds.contains(s.id)) s.id: s,
+      };
+      if (presentById.isEmpty) return;
+
+      // Only replace strokes that actually intersect a recognized text block,
+      // preserving mixed diagrams, underlines, or unrecognized marks.
+      final matchedStrokeIds = <String>{};
+      if (result.blocks.isNotEmpty) {
+        for (final b in result.blocks) {
+          final inflated = b.worldRect.inflate(8.0);
+          for (final s in presentById.values) {
+            if (s.bounds.overlaps(inflated)) {
+              matchedStrokeIds.add(s.id);
+            }
+          }
+        }
+      }
+      if (matchedStrokeIds.isEmpty) {
+        // Fallback: do not drop ink if no recognized block overlaps any stroke.
+        return;
+      }
 
       _pushUndoSnapshot();
-      for (final s in pendingStrokes) {
-        _spatialIndex.remove(s.id);
+      for (final id in matchedStrokeIds) {
+        _spatialIndex.remove(id);
       }
-      widget.page.strokes.removeWhere((s) => pendingIds.contains(s.id));
+      widget.page.strokes.removeWhere((s) => matchedStrokeIds.contains(s.id));
       _markDirty(result.strokesBounds);
 
       final colorHex = pendingStrokes.last.colorHex;
-      if (result.blocks.isNotEmpty) {
-        for (int i = 0; i < result.blocks.length; i++) {
-          final b = result.blocks[i];
-          final lines = b.text.split('\n').length;
-          final rawSize = ((b.worldRect.height / math.max(lines, 1)) * 0.78)
-              .clamp(18.0, 42.0);
-          _insertOrMergeAutoTextBlock(
-            text: b.text,
-            worldRect: b.worldRect,
-            rawFontSize: rawSize,
-            colorHex: colorHex,
-            suffix: i,
-          );
-        }
-      } else {
+      for (int i = 0; i < result.blocks.length; i++) {
+        final b = result.blocks[i];
+        final lines = b.text.split('\n').length;
+        final rawSize = ((b.worldRect.height / math.max(lines, 1)) * 0.78)
+            .clamp(18.0, 42.0);
         _insertOrMergeAutoTextBlock(
-          text: result.fullText,
-          worldRect: result.strokesBounds,
-          rawFontSize: 24.0,
+          text: b.text,
+          worldRect: b.worldRect,
+          rawFontSize: rawSize,
           colorHex: colorHex,
-          suffix: 0,
+          suffix: i,
         );
       }
 
@@ -2514,8 +2570,9 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
           !_isDrawingLiveStroke &&
           _currentStroke == null) {
         _autoConvertTimer?.cancel();
+        _lastAutoConvertDebounceMs = 120;
         _autoConvertTimer =
-            Timer(const Duration(milliseconds: 1100), _runAutoConvert);
+            Timer(const Duration(milliseconds: 120), _runAutoConvert);
       }
     }
   }

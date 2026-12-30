@@ -63,6 +63,39 @@ void main() {
       expect(ocr.lookupRegionCache(sig2), isNull);
     });
 
+    test('trajectory change with same id, count, and bounds misses cache', () {
+      final ocr = HandwritingOcrService.instance;
+      final sA = Stroke(
+        id: 'same_id',
+        points: [
+          StrokePoint(x: 0, y: 0, pressure: 0.5, timestamp: 1.0),
+          StrokePoint(x: 20, y: 5, pressure: 0.5, timestamp: 1.1),
+          StrokePoint(x: 40, y: 40, pressure: 0.5, timestamp: 1.2),
+        ],
+        colorHex: '#111111',
+        lineWidth: 2.0,
+        toolType: 'gel',
+        timestamp: 1.0,
+      );
+      final sB = Stroke(
+        id: 'same_id',
+        points: [
+          StrokePoint(x: 0, y: 0, pressure: 0.5, timestamp: 1.0),
+          StrokePoint(x: 10, y: 35, pressure: 0.5, timestamp: 1.1),
+          StrokePoint(x: 40, y: 40, pressure: 0.5, timestamp: 1.2),
+        ],
+        colorHex: '#111111',
+        lineWidth: 2.0,
+        toolType: 'gel',
+        timestamp: 1.0,
+      );
+      final sigA = HandwritingOcrService.computeClusterSignature([sA]);
+      final sigB = HandwritingOcrService.computeClusterSignature([sB]);
+      expect(sigA, isNot(sigB));
+      ocr.cacheRegionResult(sigA, 'A');
+      expect(ocr.lookupRegionCache(sigB), isNull);
+    });
+
     test('evicts least-recently-used entries beyond maxRegionCacheEntries', () {
       final ocr = HandwritingOcrService.instance;
       final cap = HandwritingOcrService.maxRegionCacheEntries;

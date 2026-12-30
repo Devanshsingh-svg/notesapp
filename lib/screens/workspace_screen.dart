@@ -132,6 +132,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
   Future<void>? _pendingPageSave;
   final ValueNotifier<double> _zoomNotifier = ValueNotifier(1.0);
   final ValueNotifier<bool> _savingNotifier = ValueNotifier(false);
+  final ValueNotifier<String?> _saveErrorNotifier = ValueNotifier(null);
   final ValueNotifier<int> _historyRevisionNotifier = ValueNotifier(0);
 
   @override
@@ -171,6 +172,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     }
     _zoomNotifier.dispose();
     _savingNotifier.dispose();
+    _saveErrorNotifier.dispose();
     _historyRevisionNotifier.dispose();
     _audioTicker?.cancel();
     if (_isRecordingAudio) {
@@ -245,8 +247,11 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     _pendingPageSave = save;
     try {
       await save;
-    } catch (_) {
+      _saveErrorNotifier.value = null;
+    } catch (e) {
       _dirtyActivePageOnly = true;
+      _saveErrorNotifier.value = 'Save failed — tap to retry';
+      debugPrint('Autosave failed: $e');
       rethrow;
     } finally {
       if (identical(_pendingPageSave, save)) _pendingPageSave = null;
@@ -297,6 +302,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
         _dirtyActivePageOnly = false;
         _notebook.modificationDate = DateTime.now();
         await _repo.saveNotebook(_notebook);
+        _saveErrorNotifier.value = null;
         try {
           await NotebookSearchService.instance.indexNotebook(_notebook);
         } catch (error) {
@@ -304,8 +310,10 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
         }
         if (mounted) widget.onNotebookUpdated?.call();
       } while (_saveQueued && mounted);
-    } catch (_) {
+    } catch (e) {
       _dirtyActivePageOnly = true;
+      _saveErrorNotifier.value = 'Save failed — tap to retry';
+      debugPrint('Notebook save failed: $e');
       rethrow;
     } finally {
       _isSaving = false;
@@ -1909,46 +1917,68 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                             if (isTablet) ...[
                               const SizedBox(width: 8),
                               RepaintBoundary(
-                                child: ValueListenableBuilder<bool>(
-                                  valueListenable: _savingNotifier,
-                                  builder: (_, syncing, __) => Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 3,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: syncing
-                                          ? tokens.accentSoft
-                                          : tokens.success.withValues(
-                                              alpha: 0.12,
-                                            ),
-                                      borderRadius: BorderRadius.circular(999),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          syncing
-                                              ? Icons.sync_rounded
-                                              : Icons.check_circle_rounded,
-                                          size: 13,
-                                          color: syncing
+                                child: ValueListenableBuilder<String?>(
+                                  valueListenable: _saveErrorNotifier,
+                                  builder: (_, saveErr, __) =>
+                                      ValueListenableBuilder<bool>(
+                                    valueListenable: _savingNotifier,
+                                    builder: (_, syncing, __) {
+                                      final failed = saveErr != null;
+                                      final bg = failed
+                                          ? tokens.danger.withValues(alpha: 0.14)
+                                          : (syncing
+                                              ? tokens.accentSoft
+                                              : tokens.success.withValues(
+                                                  alpha: 0.12,
+                                                ));
+                                      final fg = failed
+                                          ? tokens.danger
+                                          : (syncing
                                               ? tokens.accent
-                                              : tokens.success,
-                                        ),
-                                        const SizedBox(width: 4),
-                                        Text(
-                                          syncing ? 'Saving' : 'Saved',
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w600,
-                                            color: syncing
-                                                ? tokens.accent
-                                                : tokens.success,
+                                              : tokens.success);
+                                      final label = failed
+                                          ? 'Retry Save'
+                                          : (syncing ? 'Saving' : 'Saved');
+                                      final icon = failed
+                                          ? Icons.error_outline_rounded
+                                          : (syncing
+                                              ? Icons.sync_rounded
+                                              : Icons.check_circle_rounded);
+                                      return InkWell(
+                                        borderRadius: BorderRadius.circular(999),
+                                        onTap: failed
+                                            ? () => unawaited(
+                                                  _flushDirtyPageSave(),
+                                                )
+                                            : null,
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: bg,
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(icon, size: 13, color: fg),
+                                              const SizedBox(width: 4),
+                                              Text(
+                                                label,
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: fg,
+                                                ),
+                                              ),
+                                            ],
                                           ),
                                         ),
-                                      ],
-                                    ),
+                                      );
+                                    },
                                   ),
                                 ),
                               ),

@@ -166,7 +166,19 @@ class HandwritingOcrService {
 
   void clearRegionCache() => _regionCache.clear();
 
-  /// Deterministic signature for a stroke cluster so unchanged regions hit cache.
+  /// Invalidates any in-flight provisional OCR work (e.g., on page switch,
+  /// undo/redo, erase, close, or disabling auto-convert) so stale completions
+  /// are always discarded.
+  void invalidatePendingProvisional({String? pageId}) {
+    if (pageId == null || _latestRequestedToken?.pageId == pageId) {
+      _latestRequestedToken = null;
+      provisionalResult.value = null;
+    }
+  }
+
+  /// Deterministic signature for a stroke cluster including an order-sensitive
+  /// quantized checksum of all point coordinates so edited trajectories cannot
+  /// produce stale cache hits even when ID, count, and bounds are unchanged.
   static String computeClusterSignature(
     List<Stroke> cluster, {
     String? preContext,
@@ -176,8 +188,17 @@ class HandwritingOcrService {
       buf.write('ctx:${preContext.hashCode}|');
     }
     for (final s in cluster) {
+      var trajHash = 17;
+      final pts = s.points;
+      for (var i = 0; i < pts.length; i++) {
+        final pt = pts[i];
+        final qx = (pt.x * 2).round();
+        final qy = (pt.y * 2).round();
+        trajHash = (trajHash * 31 + qx) & 0x3fffffff;
+        trajHash = (trajHash * 31 + qy) & 0x3fffffff;
+      }
       buf.write(
-        '${s.id}:${s.points.length}:'
+        '${s.id}:${pts.length}:$trajHash:'
         '${s.bounds.left.round()},${s.bounds.top.round()},'
         '${s.bounds.right.round()},${s.bounds.bottom.round()};',
       );
@@ -242,6 +263,31 @@ class HandwritingOcrService {
       curr = tmp;
     }
     return prev[b.length];
+  }
+
+  /// Coordinates a final recognition job through the shared single-flight
+  /// scheduler so live OCR, manual OCR, and background indexing never pile up
+  /// concurrent native calls. Returns `null` if superseded or invalidated.
+  Future<OcrPageResult?> recognizeCoordinated({
+    required OcrRequestToken token,
+    required List<Stroke> strokesSnapshot,
+    double debounceMs = 0,
+    String? preContext,
+  }) async {
+    _latestRequestedToken = token;
+    final res = await _provisionalScheduler.schedule(() async {
+      return recognizeStrokeSubset(
+        strokesSnapshot,
+        preContext: preContext,
+        tempKey: 'coord_${token.pageId}_${token.revision}',
+        debounceMs: debounceMs,
+        queueWaitMs: _provisionalScheduler.lastQueueWaitMs,
+      );
+    });
+    if (res == null || _latestRequestedToken != token) {
+      return null;
+    }
+    return res;
   }
 
   /// Schedules incremental provisional recognition (single-flight + coalesced)
