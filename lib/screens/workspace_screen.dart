@@ -114,6 +114,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
   bool _isRecordingAudio = false;
   DateTime? _recordingStartedAt;
   String? _recordingPath;
+  String? _activeRecordingId;
   Timer? _audioTicker;
   int _recordingElapsedMs = 0;
   bool _showAudioBar = false;
@@ -589,7 +590,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
         _notebook.audioRecordings.insert(
           0,
           AudioRecordingMeta(
-            id: 'aud_${DateTime.now().millisecondsSinceEpoch}',
+            id: _activeRecordingId ??
+                'aud_${DateTime.now().millisecondsSinceEpoch}',
             filePath: _recordingPath!,
             durationMs: duration > 0 ? duration : _recordingElapsedMs,
             createdAt: DateTime.now(),
@@ -600,6 +602,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
       setState(() {
         _isRecordingAudio = false;
         _recordingStartedAt = null;
+        _activeRecordingId = null;
         _recordingElapsedMs = 0;
         _showAudioBar = true;
       });
@@ -612,6 +615,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
       );
       _recordingStartedAt = DateTime.now();
       _recordingPath = path;
+      _activeRecordingId = 'aud_${_recordingStartedAt!.millisecondsSinceEpoch}';
       _audioTicker?.cancel();
       _audioTicker = Timer.periodic(const Duration(milliseconds: 250), (_) {
         if (!mounted || _recordingStartedAt == null) return;
@@ -637,9 +641,14 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     return DateTime.now().difference(_recordingStartedAt!).inMilliseconds;
   }
 
-  Future<void> _playRecording({int seekMs = 0}) async {
+  Future<void> _playRecording({String? recordingId, int seekMs = 0}) async {
     if (_notebook.audioRecordings.isEmpty) return;
-    final rec = _notebook.audioRecordings.first;
+    final rec = recordingId == null
+        ? _notebook.audioRecordings.first
+        : _notebook.audioRecordings.firstWhere(
+            (r) => r.id == recordingId,
+            orElse: () => _notebook.audioRecordings.first,
+          );
     try {
       final dur = await NativeMediaService.instance.playAudio(
         rec.filePath,
@@ -1731,8 +1740,17 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                   karaokeSyncMode: _karaokeSyncMode,
                                   activeAudioOffsetProvider:
                                       _currentAudioOffsetMs,
+                                  activeAudioRecordingIdProvider: () =>
+                                      _isRecordingAudio
+                                          ? _activeRecordingId
+                                          : null,
                                   onStrokeAudioSeek: (ms) =>
                                       _playRecording(seekMs: ms),
+                                  onStrokeAudioSeekWithRecording:
+                                      (recId, ms) => _playRecording(
+                                        recordingId: recId,
+                                        seekMs: ms,
+                                      ),
                                   onSelectionChanged: (hasSel) => setState(
                                     () => _hasLassoSelection = hasSel,
                                   ),

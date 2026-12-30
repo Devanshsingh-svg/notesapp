@@ -97,6 +97,7 @@ class NotebookRepository {
             tool_type TEXT NOT NULL,
             timestamp REAL NOT NULL,
             audio_offset_ms INTEGER,
+            audio_recording_id TEXT,
             opacity REAL DEFAULT 1.0,
             is_filled INTEGER DEFAULT 0,
             FOREIGN KEY(page_id) REFERENCES pages(id)
@@ -204,6 +205,15 @@ class NotebookRepository {
         await _ensureIndexes(db);
       },
       onOpen: (db) async {
+        // Idempotent migration: add audio_recording_id to existing strokes table.
+        final strokeCols = await db.rawQuery('PRAGMA table_info(strokes)');
+        final hasRecordingId =
+            strokeCols.any((c) => c['name'] == 'audio_recording_id');
+        if (!hasRecordingId) {
+          await db.execute(
+            'ALTER TABLE strokes ADD COLUMN audio_recording_id TEXT',
+          );
+        }
         await db.execute('''
           CREATE TABLE IF NOT EXISTS folders (
             id TEXT PRIMARY KEY,
@@ -894,6 +904,7 @@ class NotebookRepository {
           'tool_type': stroke.toolType,
           'timestamp': stroke.timestamp,
           'audio_offset_ms': stroke.audioOffsetMs,
+          'audio_recording_id': stroke.audioRecordingId,
           'opacity': stroke.opacity,
           'is_filled': stroke.isFilled ? 1 : 0,
         },
@@ -1069,6 +1080,7 @@ class NotebookRepository {
         toolType: row['tool_type'] as String,
         timestamp: (row['timestamp'] as num).toDouble(),
         audioOffsetMs: (row['audio_offset_ms'] as num?)?.toInt(),
+        audioRecordingId: row['audio_recording_id'] as String?,
         opacity: (row['opacity'] as num?)?.toDouble() ?? 1.0,
         isFilled: (row['is_filled'] as int? ?? 0) == 1,
       ));

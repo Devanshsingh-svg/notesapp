@@ -244,6 +244,7 @@ class StrokeSmoother {
       toolType: stroke.toolType,
       timestamp: stroke.timestamp,
       audioOffsetMs: stroke.audioOffsetMs,
+      audioRecordingId: stroke.audioRecordingId,
       opacity: stroke.opacity,
       isFilled: stroke.isFilled,
     );

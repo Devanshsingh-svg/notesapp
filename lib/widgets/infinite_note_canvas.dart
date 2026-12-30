@@ -82,7 +82,10 @@ class InfiniteNoteCanvas extends StatefulWidget {
   final bool showRuler;
   final bool karaokeSyncMode;
   final int? Function()? activeAudioOffsetProvider;
+  final String? Function()? activeAudioRecordingIdProvider;
   final ValueChanged<int>? onStrokeAudioSeek;
+  final void Function(String? recordingId, int offsetMs)?
+      onStrokeAudioSeekWithRecording;
   final ValueChanged<bool>? onSelectionChanged;
   final VoidCallback? onThreeFingerTap;
   final void Function(CanvasImageItem image)? onImageTapped;
@@ -120,7 +123,9 @@ class InfiniteNoteCanvas extends StatefulWidget {
     this.showRuler = false,
     this.karaokeSyncMode = false,
     this.activeAudioOffsetProvider,
+    this.activeAudioRecordingIdProvider,
     this.onStrokeAudioSeek,
+    this.onStrokeAudioSeekWithRecording,
     this.onSelectionChanged,
     this.onThreeFingerTap,
     this.onImageTapped,
@@ -230,6 +235,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   String _activeStrokeToolType = 'gel';
   double _activeStrokeTimestamp = 0.0;
   int? _activeStrokeAudioOffsetMs;
+  String? _activeStrokeAudioRecordingId;
   double _activeStrokeOpacity = 1.0;
   bool _activeStrokeIsFilled = false;
   bool _isDrawingLiveStroke = false;
@@ -848,6 +854,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
           toolType: s.toolType,
           timestamp: s.timestamp,
           audioOffsetMs: s.audioOffsetMs,
+          audioRecordingId: s.audioRecordingId,
           opacity: s.opacity,
           isFilled: s.isFilled,
         );
@@ -1020,6 +1027,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         toolType: s.toolType,
         timestamp: s.timestamp,
         audioOffsetMs: s.audioOffsetMs,
+        audioRecordingId: s.audioRecordingId,
         opacity: s.opacity,
         isFilled: s.isFilled,
       );
@@ -1076,6 +1084,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         toolType: s.toolType,
         timestamp: s.timestamp,
         audioOffsetMs: s.audioOffsetMs,
+        audioRecordingId: s.audioRecordingId,
         opacity: s.opacity,
         isFilled: s.isFilled,
       );
@@ -1356,12 +1365,21 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     }
 
     // Karaoke audio sync: tapping an existing stroke with recorded audio offset
-    if (widget.karaokeSyncMode && widget.onStrokeAudioSeek != null) {
+    if (widget.karaokeSyncMode &&
+        (widget.onStrokeAudioSeekWithRecording != null ||
+            widget.onStrokeAudioSeek != null)) {
       final hits = _spatialIndex.hitTestCircle(worldPos, 24.0 / _zoom);
       for (final id in hits) {
         final s = _spatialIndex.stroke(id);
         if (s?.audioOffsetMs != null) {
-          widget.onStrokeAudioSeek!(s!.audioOffsetMs!);
+          if (widget.onStrokeAudioSeekWithRecording != null) {
+            widget.onStrokeAudioSeekWithRecording!(
+              s!.audioRecordingId,
+              s.audioOffsetMs!,
+            );
+          } else {
+            widget.onStrokeAudioSeek!(s!.audioOffsetMs!);
+          }
           return;
         }
       }
@@ -1507,6 +1525,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     _activeStrokeToolType = resolvedToolType;
     _activeStrokeTimestamp = firstPoint.timestamp;
     _activeStrokeAudioOffsetMs = widget.activeAudioOffsetProvider?.call();
+    _activeStrokeAudioRecordingId =
+        widget.activeAudioRecordingIdProvider?.call();
     _activeStrokeOpacity = widget.strokeOpacity;
     _activeStrokeIsFilled = false;
     _isDrawingLiveStroke = true;
@@ -2025,6 +2045,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         toolType: _activeStrokeToolType,
         timestamp: _activeStrokeTimestamp,
         audioOffsetMs: _activeStrokeAudioOffsetMs,
+        audioRecordingId: _activeStrokeAudioRecordingId,
         opacity: _activeStrokeOpacity,
         isFilled: _activeStrokeIsFilled,
       );
@@ -2652,6 +2673,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
             toolType: stroke.toolType,
             timestamp: stroke.timestamp,
             audioOffsetMs: stroke.audioOffsetMs,
+            audioRecordingId: stroke.audioRecordingId,
             opacity: stroke.opacity,
             isFilled: stroke.isFilled,
           ));
