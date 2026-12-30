@@ -3,6 +3,7 @@
 on:
   push:
     branches: [ main, master ]
+  pull_request:
   workflow_dispatch:
 
 jobs:
@@ -48,3 +49,4 @@ jobs:
         with:
           name: CustomNoteApp-debug-apk
           path: build/app/outputs/flutter-apk/app-debug.apk
+

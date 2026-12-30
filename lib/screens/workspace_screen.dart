@@ -616,9 +616,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
       _audioTicker = Timer.periodic(const Duration(milliseconds: 250), (_) {
         if (!mounted || _recordingStartedAt == null) return;
         setState(() {
-          _recordingElapsedMs = DateTime.now()
-              .difference(_recordingStartedAt!)
-              .inMilliseconds;
+          _recordingElapsedMs =
+              DateTime.now().difference(_recordingStartedAt!).inMilliseconds;
         });
       });
       setState(() {
@@ -832,8 +831,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                 final text = ctrl.text.trim();
                 if (text.isNotEmpty) {
                   final block = TextNoteBlock(
-                    id:
-                        existing?.id ??
+                    id: existing?.id ??
                         'txt_${DateTime.now().microsecondsSinceEpoch}',
                     text: text,
                     x: existing?.x ?? worldPos.dx,
@@ -944,8 +942,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                 final txt = ctrl.text.trim();
                 if (txt.isNotEmpty) {
                   final note = StickyNoteItem(
-                    id:
-                        existing?.id ??
+                    id: existing?.id ??
                         'stk_note_${DateTime.now().microsecondsSinceEpoch}',
                     text: txt,
                     x: existing?.x ?? worldPos.dx - 80,
@@ -1579,8 +1576,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     final canUndo = _canvasKey.currentState?.canUndo ?? false;
     final canRedo = _canvasKey.currentState?.canRedo ?? false;
     final isTablet = MediaQuery.sizeOf(context).width >= 720;
-    final isPdfPage =
-        page.backgroundImagePath != null &&
+    final isPdfPage = page.backgroundImagePath != null &&
         page.backgroundImagePath!.isNotEmpty;
 
     return PopScope(
@@ -1612,8 +1608,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
               LogicalKeyboardKey.keyZ,
               control: true,
               shift: true,
-            ): () =>
-                _canvasKey.currentState?.redo(),
+            ): () => _canvasKey.currentState?.redo(),
             const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
                 _canvasKey.currentState?.redo(),
             const SingleActivator(LogicalKeyboardKey.keyZ, meta: true): () =>
@@ -1949,51 +1944,56 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                               ),
                               const SizedBox(width: 4),
                             ],
-                            IconButton(
-                              tooltip: 'Search Notes',
-                              onPressed: _openFtsSearchDialog,
-                              icon: const Icon(Icons.search_rounded, size: 20),
-                            ),
-                            IconButton(
-                              tooltip: _isRecordingAudio
-                                  ? 'Stop Audio'
-                                  : 'Audio Notes',
-                              onPressed: () {
-                                if (_isRecordingAudio) {
-                                  _toggleAudioRecording();
-                                } else {
-                                  setState(
-                                    () => _showAudioBar = !_showAudioBar,
-                                  );
-                                }
-                              },
-                              icon: Icon(
-                                _isRecordingAudio
-                                    ? Icons.stop_circle_rounded
-                                    : Icons.mic_none_rounded,
-                                size: 20,
-                                color: _isRecordingAudio ? tokens.danger : null,
+                            if (isTablet)
+                              IconButton(
+                                tooltip: 'Search Notes',
+                                onPressed: _openFtsSearchDialog,
+                                icon:
+                                    const Icon(Icons.search_rounded, size: 20),
                               ),
-                            ),
-                            _isRunningOcr
-                                ? const Padding(
-                                    padding: EdgeInsets.all(10),
-                                    child: SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
+                            if (isTablet)
+                              IconButton(
+                                tooltip: _isRecordingAudio
+                                    ? 'Stop Audio'
+                                    : 'Audio Notes',
+                                onPressed: () {
+                                  if (_isRecordingAudio) {
+                                    _toggleAudioRecording();
+                                  } else {
+                                    setState(
+                                      () => _showAudioBar = !_showAudioBar,
+                                    );
+                                  }
+                                },
+                                icon: Icon(
+                                  _isRecordingAudio
+                                      ? Icons.stop_circle_rounded
+                                      : Icons.mic_none_rounded,
+                                  size: 20,
+                                  color:
+                                      _isRecordingAudio ? tokens.danger : null,
+                                ),
+                              ),
+                            if (isTablet)
+                              _isRunningOcr
+                                  ? const Padding(
+                                      padding: EdgeInsets.all(10),
+                                      child: SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      ),
+                                    )
+                                  : IconButton(
+                                      tooltip: 'Recognize Handwriting (OCR)',
+                                      onPressed: _runHandwritingOcr,
+                                      icon: const Icon(
+                                        Icons.document_scanner_outlined,
+                                        size: 20,
                                       ),
                                     ),
-                                  )
-                                : IconButton(
-                                    tooltip: 'Recognize Handwriting (OCR)',
-                                    onPressed: _runHandwritingOcr,
-                                    icon: const Icon(
-                                      Icons.document_scanner_outlined,
-                                      size: 20,
-                                    ),
-                                  ),
                             IconButton(
                               tooltip: 'Export / Share',
                               onPressed: () => showInkwellExportSheet(
@@ -2011,6 +2011,20 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                               icon: const Icon(Icons.more_horiz_rounded),
                               onSelected: (v) async {
                                 switch (v) {
+                                  case 'search':
+                                    _openFtsSearchDialog();
+                                    break;
+                                  case 'audio':
+                                    if (_isRecordingAudio) {
+                                      _toggleAudioRecording();
+                                    } else {
+                                      setState(
+                                          () => _showAudioBar = !_showAudioBar);
+                                    }
+                                    break;
+                                  case 'ocr':
+                                    _runHandwritingOcr();
+                                    break;
                                   case 'paper':
                                     _openPaperSettingsSheet();
                                     break;
@@ -2061,6 +2075,21 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                 }
                               },
                               itemBuilder: (_) => [
+                                if (!isTablet) ...[
+                                  const PopupMenuItem(
+                                      value: 'search',
+                                      child: Text('Search Notes')),
+                                  PopupMenuItem(
+                                      value: 'audio',
+                                      child: Text(_isRecordingAudio
+                                          ? 'Stop Audio'
+                                          : 'Audio Notes')),
+                                  PopupMenuItem(
+                                      value: 'ocr',
+                                      enabled: !_isRunningOcr,
+                                      child: const Text(
+                                          'Recognize Handwriting (OCR)')),
+                                ],
                                 const PopupMenuItem(
                                   value: 'paper',
                                   child: Text('Paper Template & Tone…'),
@@ -2149,26 +2178,24 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                 tooltip: 'Undo (Ctrl+Z)',
                                 onPressed:
                                     (_canvasKey.currentState?.canUndo ?? false)
-                                    ? () => _canvasKey.currentState?.undo()
-                                    : null,
+                                        ? () => _canvasKey.currentState?.undo()
+                                        : null,
                                 icon: const Icon(Icons.undo_rounded, size: 20),
                               ),
                               IconButton(
                                 tooltip: 'Redo (Ctrl+Shift+Z)',
                                 onPressed:
                                     (_canvasKey.currentState?.canRedo ?? false)
-                                    ? () => _canvasKey.currentState?.redo()
-                                    : null,
+                                        ? () => _canvasKey.currentState?.redo()
+                                        : null,
                                 icon: const Icon(Icons.redo_rounded, size: 20),
                               ),
                               IconButton(
-                                tooltip:
-                                    _inputMode ==
+                                tooltip: _inputMode ==
                                         DrawingInputMode.activeStylusOnly
                                     ? 'Allow finger drawing'
                                     : 'Use stylus only',
-                                color:
-                                    _inputMode ==
+                                color: _inputMode ==
                                         DrawingInputMode.activeStylusOnly
                                     ? tokens.accent
                                     : tokens.textMuted,
@@ -2242,8 +2269,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                     // 5. AUDIO BAR
                     if (_showAudioBar)
                       Positioned(
-                        top:
-                            (_dockEdge == _DockEdge.top && !_toolbarCollapsed
+                        top: (_dockEdge == _DockEdge.top && !_toolbarCollapsed
                                 ? 132
                                 : 66) +
                             (_hasLassoSelection ? 56 : 0),
@@ -2415,9 +2441,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
             height: 38,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: _autoConvertToFont
-                  ? tokens.accentSoft
-                  : Colors.transparent,
+              color:
+                  _autoConvertToFont ? tokens.accentSoft : Colors.transparent,
               borderRadius: BorderRadius.circular(12),
             ),
             child: Icon(
@@ -2529,8 +2554,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
 
   Widget _favPenButton(InkwellColors tokens, String penId) {
     final preset = PenPresetConfig.byId(penId);
-    final isCurrent =
-        _activePenId == penId &&
+    final isCurrent = _activePenId == penId &&
         (_toolMode == CanvasToolMode.pen || _toolMode == CanvasToolMode.pencil);
     return Tooltip(
       message: 'Favorite: ${preset.name}',
@@ -2573,12 +2597,10 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     required IconData icon,
     required String tooltip,
   }) {
-    final isEraserGroup =
-        mode == CanvasToolMode.strokeEraser &&
+    final isEraserGroup = mode == CanvasToolMode.strokeEraser &&
         (_toolMode == CanvasToolMode.strokeEraser ||
             _toolMode == CanvasToolMode.precisionEraser);
-    final isPenGroup =
-        mode == CanvasToolMode.pen &&
+    final isPenGroup = mode == CanvasToolMode.pen &&
         (_toolMode == CanvasToolMode.pen || _toolMode == CanvasToolMode.pencil);
     final isSelected = _toolMode == mode || isEraserGroup || isPenGroup;
 
@@ -2589,9 +2611,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
           final sw = Stopwatch()..start();
           setState(() {
             if (isSelected && popover != null) {
-              _activePopover = _activePopover == popover
-                  ? _ActivePopover.none
-                  : popover;
+              _activePopover =
+                  _activePopover == popover ? _ActivePopover.none : popover;
             } else {
               _toolMode = mode;
               if (mode == CanvasToolMode.pen ||
@@ -2615,9 +2636,9 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
         onLongPress: popover == null
             ? null
             : () => setState(() {
-                _toolMode = mode;
-                _activePopover = popover;
-              }),
+                  _toolMode = mode;
+                  _activePopover = popover;
+                }),
         child: Container(
           width: 40,
           height: 40,
@@ -2911,9 +2932,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
           children: [
             FilledButton.icon(
               style: FilledButton.styleFrom(
-                backgroundColor: _isRecordingAudio
-                    ? tokens.danger
-                    : tokens.accent,
+                backgroundColor:
+                    _isRecordingAudio ? tokens.danger : tokens.accent,
                 visualDensity: VisualDensity.compact,
               ),
               onPressed: _toggleAudioRecording,
@@ -2933,9 +2953,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
               const SizedBox(width: 8),
               IconButton(
                 visualDensity: VisualDensity.compact,
-                onPressed: _isPlayingAudio
-                    ? _pausePlayback
-                    : () => _playRecording(),
+                onPressed:
+                    _isPlayingAudio ? _pausePlayback : () => _playRecording(),
                 icon: Icon(
                   _isPlayingAudio
                       ? Icons.pause_circle_filled_rounded
@@ -2966,9 +2985,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
   }
 
   Widget _buildRightPanel(InkwellColors tokens) {
-    final prevPage = _activePageIndex > 0
-        ? _notebook.pages[_activePageIndex - 1]
-        : null;
+    final prevPage =
+        _activePageIndex > 0 ? _notebook.pages[_activePageIndex - 1] : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

@@ -337,6 +337,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   @override
   void initState() {
     super.initState();
+    _touchFilter.inputMode = widget.inputMode;
     _tileCache = StrokeTileCache(rasterize: _rasterizeTile);
     _panInertiaCtrl = AnimationController.unbounded(vsync: this)
       ..addListener(_onInertiaTick);
@@ -353,6 +354,13 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     _holdStillTimer?.cancel();
     _zoomDebounceTimer?.cancel();
     _panInertiaCtrl.dispose();
+    _tileCache.disposeAll();
+    _bgPageImage?.dispose();
+    for (final image in _decodedImages.values) {
+      image.dispose();
+    }
+    _decodedImages.clear();
+    _grainShader?.dispose();
     _frameState.dispose();
     super.dispose();
   }
@@ -361,6 +369,13 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   void didUpdateWidget(covariant InfiniteNoteCanvas oldWidget) {
     super.didUpdateWidget(oldWidget);
     _touchFilter.inputMode = widget.inputMode;
+    if (oldWidget.page.id != widget.page.id) {
+      // History belongs to a page. Reusing it can alter a different page.
+      _undoStack.clear();
+      _redoStack.clear();
+      clearSelection();
+      _tileCache.disposePage(oldWidget.page.id);
+    }
     if (oldWidget.page.id != widget.page.id ||
         (oldWidget.autoConvertToFont && !widget.autoConvertToFont)) {
       _autoConvertTimer?.cancel();
@@ -405,6 +420,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     if (path == _loadedBgPath) return;
     _loadedBgPath = path;
     if (path == null || path.isEmpty) {
+      _bgPageImage?.dispose();
       if (mounted) setState(() => _bgPageImage = null);
       return;
     }
@@ -416,14 +432,18 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       ui.decodeImageFromList(bytes, completer.complete);
       final img = await completer.future;
       if (mounted && _loadedBgPath == path) {
+        _bgPageImage?.dispose();
         setState(() => _bgPageImage = img);
+      } else {
+        img.dispose();
       }
     } catch (e) {
       debugPrint('PDF background load failed: $e');
     }
   }
 
-  Offset _screenToWorld(Offset screenPos) => (screenPos - _cameraOffset) / _zoom;
+  Offset _screenToWorld(Offset screenPos) =>
+      (screenPos - _cameraOffset) / _zoom;
 
   int _bucketForZoom(double z) => (z * 4).round().clamp(0, 6);
 
@@ -472,6 +492,13 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   }
 
   Future<void> _decodePageImagesIfNeeded() async {
+    final pageId = widget.page.id;
+    final retainedIds = widget.page.images.map((item) => item.id).toSet();
+    final removed =
+        _decodedImages.keys.where((id) => !retainedIds.contains(id)).toList();
+    for (final id in removed) {
+      _decodedImages.remove(id)?.dispose();
+    }
     for (final item in widget.page.images) {
       if (_decodedImages.containsKey(item.id)) continue;
       try {
@@ -481,8 +508,13 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         final completer = Completer<ui.Image>();
         ui.decodeImageFromList(bytes, completer.complete);
         final img = await completer.future;
-        if (mounted) {
+        if (mounted &&
+            widget.page.id == pageId &&
+            widget.page.images.any((image) => image.id == item.id)) {
+          _decodedImages.remove(item.id)?.dispose();
           setState(() => _decodedImages[item.id] = img);
+        } else {
+          img.dispose();
         }
       } catch (e) {
         debugPrint('Canvas image decode failed: $e');
@@ -594,7 +626,10 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         _pendingTiles.add(key);
         scheduled++;
         _tileCache.getTile(key).then((_) {
-          if (!mounted) return;
+          if (!mounted) {
+            _tileCache.disposeAll();
+            return;
+          }
           _pendingTiles.remove(key);
           _frameState.notifyFrame();
         });
@@ -652,7 +687,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         _markDirty(s.bounds);
       }
       if (entry.addedSticker != null) {
-        widget.page.stickers.removeWhere((st) => st.id == entry.addedSticker!.id);
+        widget.page.stickers
+            .removeWhere((st) => st.id == entry.addedSticker!.id);
         _overlayRevision++;
       }
       if (entry.removedSticker != null) {
@@ -670,7 +706,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       _frameState.notifyFrame();
     }
     sw.stop();
-    InkwellPerfMonitor.instance.recordMeasure('undo', sw.elapsedMicroseconds / 1000.0);
+    InkwellPerfMonitor.instance
+        .recordMeasure('undo', sw.elapsedMicroseconds / 1000.0);
     widget.onHistoryChanged();
     setState(() {});
   }
@@ -708,7 +745,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         _markDirty(s.bounds);
       }
       if (entry.removedSticker != null) {
-        widget.page.stickers.removeWhere((st) => st.id == entry.removedSticker!.id);
+        widget.page.stickers
+            .removeWhere((st) => st.id == entry.removedSticker!.id);
         _overlayRevision++;
       }
       if (entry.addedSticker != null) {
@@ -716,7 +754,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         _overlayRevision++;
       }
       if (entry.removedText != null) {
-        widget.page.textBlocks.removeWhere((b) => b.id == entry.removedText!.id);
+        widget.page.textBlocks
+            .removeWhere((b) => b.id == entry.removedText!.id);
         _overlayRevision++;
       }
       if (entry.addedText != null) {
@@ -726,7 +765,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       _frameState.notifyFrame();
     }
     sw.stop();
-    InkwellPerfMonitor.instance.recordMeasure('redo', sw.elapsedMicroseconds / 1000.0);
+    InkwellPerfMonitor.instance
+        .recordMeasure('redo', sw.elapsedMicroseconds / 1000.0);
     widget.onHistoryChanged();
     setState(() {});
   }
@@ -922,8 +962,9 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   void bringSelectionToFront() {
     if (!hasSelection) return;
     _pushUndoSnapshot();
-    final selectedStrokes =
-        widget.page.strokes.where((s) => _selectedStrokeIds.contains(s.id)).toList();
+    final selectedStrokes = widget.page.strokes
+        .where((s) => _selectedStrokeIds.contains(s.id))
+        .toList();
     widget.page.strokes.removeWhere((s) => _selectedStrokeIds.contains(s.id));
     widget.page.strokes.addAll(selectedStrokes);
     for (final s in selectedStrokes) {
@@ -937,8 +978,9 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   void sendSelectionToBack() {
     if (!hasSelection) return;
     _pushUndoSnapshot();
-    final selectedStrokes =
-        widget.page.strokes.where((s) => _selectedStrokeIds.contains(s.id)).toList();
+    final selectedStrokes = widget.page.strokes
+        .where((s) => _selectedStrokeIds.contains(s.id))
+        .toList();
     widget.page.strokes.removeWhere((s) => _selectedStrokeIds.contains(s.id));
     widget.page.strokes.insertAll(0, selectedStrokes);
     for (final s in selectedStrokes) {
@@ -1076,7 +1118,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
 
   void deleteCanvasImage(String id) {
     widget.page.images.removeWhere((e) => e.id == id);
-    _decodedImages.remove(id);
+    _decodedImages.remove(id)?.dispose();
     _overlayRevision++;
     widget.onHistoryChanged();
     setState(() {});
@@ -1152,7 +1194,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     }
     widget.page.strokes.removeWhere((s) => _selectedStrokeIds.contains(s.id));
     widget.page.textBlocks.removeWhere((b) => _selectedTextIds.contains(b.id));
-    widget.page.stickers.removeWhere((st) => _selectedStickerIds.contains(st.id));
+    widget.page.stickers
+        .removeWhere((st) => _selectedStickerIds.contains(st.id));
     _overlayRevision++;
     clearSelection();
     widget.onHistoryChanged();
@@ -1184,8 +1227,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       for (int i = 0; i < result.blocks.length; i++) {
         final b = result.blocks[i];
         final lines = b.text.split('\n').length;
-        final size =
-            ((b.worldRect.height / math.max(lines, 1)) * 0.78).clamp(18.0, 42.0);
+        final size = ((b.worldRect.height / math.max(lines, 1)) * 0.78)
+            .clamp(18.0, 42.0);
         final id = 'lasso_${DateTime.now().microsecondsSinceEpoch}_$i';
         widget.page.textBlocks.add(TextNoteBlock(
           id: id,
@@ -1264,7 +1307,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     // Interactive ruler hit test in screen space
     if (_hitTestRuler(event.localPosition)) {
       if (_rulerCenter == Offset.zero) {
-        _rulerCenter = Offset(_screenSize.width * 0.5, _screenSize.height * 0.55);
+        _rulerCenter =
+            Offset(_screenSize.width * 0.5, _screenSize.height * 0.55);
       }
       final rel = event.localPosition - _rulerCenter;
       final cosA = math.cos(-_rulerAngleRad);
@@ -1491,10 +1535,11 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   void _onPointerMove(PointerMoveEvent event) {
     if (widget.toolMode == CanvasToolMode.pan && _panDragging) {
       final now = DateTime.now();
-      final delta = event.localPosition - (_lastPanScreen ?? event.localPosition);
+      final delta =
+          event.localPosition - (_lastPanScreen ?? event.localPosition);
       if (_lastPanTime != null) {
-        final dt = math.max(
-            now.difference(_lastPanTime!).inMicroseconds / 1e6, 0.004);
+        final dt =
+            math.max(now.difference(_lastPanTime!).inMicroseconds / 1e6, 0.004);
         final instantV = delta / dt;
         _panVelocity = _panVelocity * 0.65 + instantV * 0.35;
       }
@@ -1969,8 +2014,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     Stroke? finalizedStroke = _currentStroke;
     if (_isDrawingLiveStroke && _activePoints.isNotEmpty) {
       finalizedStroke = Stroke(
-        id: _activeStrokeId ??
-            DateTime.now().microsecondsSinceEpoch.toString(),
+        id: _activeStrokeId ?? DateTime.now().microsecondsSinceEpoch.toString(),
         points: List<StrokePoint>.from(_activePoints),
         colorHex: _activeStrokeColorHex,
         lineWidth: _activeStrokeWidth,
@@ -2124,7 +2168,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         final ry = math.max(r.height / 2, 2.0);
         for (int i = 0; i <= 48; i++) {
           final a = (i / 48) * 2 * math.pi;
-          pts.add(Offset(center.dx + math.cos(a) * rx, center.dy + math.sin(a) * ry));
+          pts.add(Offset(
+              center.dx + math.cos(a) * rx, center.dy + math.sin(a) * ry));
         }
         break;
       case CanvasShapeType.triangle:
@@ -2164,7 +2209,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         for (int i = 0; i <= 10; i++) {
           final rad = (i % 2 == 0) ? outerR : innerR;
           final a = -math.pi / 2 + (i / 10) * 2 * math.pi;
-          verts.add(Offset(center.dx + math.cos(a) * rad, center.dy + math.sin(a) * rad));
+          verts.add(Offset(
+              center.dx + math.cos(a) * rad, center.dy + math.sin(a) * rad));
         }
         for (int s = 0; s < verts.length - 1; s++) {
           for (int k = 0; k <= 5; k++) {
@@ -2414,9 +2460,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         for (int i = 0; i < result.blocks.length; i++) {
           final b = result.blocks[i];
           final lines = b.text.split('\n').length;
-          final rawSize =
-              ((b.worldRect.height / math.max(lines, 1)) * 0.78)
-                  .clamp(18.0, 42.0);
+          final rawSize = ((b.worldRect.height / math.max(lines, 1)) * 0.78)
+              .clamp(18.0, 42.0);
           _insertOrMergeAutoTextBlock(
             text: b.text,
             worldRect: b.worldRect,
@@ -2523,8 +2568,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
             }).toList()
           : rawHits;
       final hitText = !widget.eraseHighlighterOnly &&
-          widget.page.textBlocks
-              .any((b) => _approxTextBounds(b).inflate(radius).contains(worldPos));
+          widget.page.textBlocks.any(
+              (b) => _approxTextBounds(b).inflate(radius).contains(worldPos));
       final hitSticker = !widget.eraseHighlighterOnly &&
           widget.page.stickers.any((s) =>
               Rect.fromLTWH(s.x, s.y, s.size * 1.2, s.size * 1.2)
@@ -2691,7 +2736,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
           canvas.drawPath(
             filled,
             Paint()
-              ..color = fillColor.withValues(alpha: (fillColor.a * 0.28).clamp(0.08, 0.9))
+              ..color = fillColor.withValues(
+                  alpha: (fillColor.a * 0.28).clamp(0.08, 0.9))
               ..style = PaintingStyle.fill,
           );
           canvas.drawPath(
@@ -2778,8 +2824,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
           }
         },
         child: GestureDetector(
-          onDoubleTap:
-              widget.toolMode == CanvasToolMode.pan ? resetZoom : null,
+          onDoubleTap: widget.toolMode == CanvasToolMode.pan ? resetZoom : null,
           onScaleStart: (details) {
             if (widget.inputMode == DrawingInputMode.universalStylus &&
                 details.pointerCount < 2) {
