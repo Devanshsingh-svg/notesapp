@@ -35,3 +35,27 @@ latency and test real palm contacts, pressure, tilt and writing speed.
 The local synthetic benchmark tests geometry computation only, not device
 frame cadence. Incremental meshes reuse stable chunks; GPU compositing cost
 and final committed tile rasterization still need real-device profiling.
+
+## 2026-12-31 emulator baseline (commit 56ea51e)
+
+Single exploratory optimized-release capture on Android 15 emulator-5554,
+2048x1536 physical pixels, reported 60 Hz, OCR off. A disposable Quick Note
+received 12 long ADB swipes and 10 short swipes. The capture includes UI
+setup/settle time (56.08 s), not an isolated active-writing interval. This
+is not a physical-device latency or presented-FPS result.
+
+| Metric | Measured |
+|---|---:|
+| Frame samples / dropped timing samples | 474 / 0 |
+| Accepted ink samples | 1880 |
+| Build p95 | 5.161 ms |
+| Raster p95 | 40.455 ms |
+| Total span p95 | 80.918 ms |
+| Live mesh CPU p95 (389 measurements) | 0.725 ms |
+| First ink framework post-frame p95 (22 measurements) | 34.407 ms |
+| Either stage over 16.67 ms budget | 417/474 (87.97%) |
+
+Raster work is the observed bottleneck on this emulator; do not extrapolate
+these measurements to a physical stylus tablet. Repeat three controlled
+captures on the same emulator and on physical hardware after the 180 ms
+committed-tile idle coalescing change. Record OCR off/on runs separately.

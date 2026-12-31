@@ -97,6 +97,10 @@ class StrokeTileCache {
   int _bytesUsed = 0;
   int _accessSeq = 0;
   int _revisionCounter = 0;
+  int _rasterizeRequestCount = 0;
+
+  /// Requests started, including requests invalidated before completion.
+  int get rasterizeRequestCount => _rasterizeRequestCount;
 
   /// Current resident tile texture bytes.
   int get bytesUsed => _bytesUsed;
@@ -175,6 +179,7 @@ class StrokeTileCache {
     final request = Object();
     _inFlight[key] = request;
     try {
+      _rasterizeRequestCount++;
       final image = await rasterize(key);
       if (!identical(_inFlight[key], request)) {
         image.dispose();

@@ -87,6 +87,9 @@ class InfiniteNoteCanvas extends StatefulWidget {
   final double simulatedTiltDegrees;
   final bool autoConvertToFont;
 
+  /// Bottom clearance reserved for controls owned by the host workspace.
+  final double reviewBottomInset;
+
   /// Optional recognition adapter for platform integration and deterministic tests.
   final LiveOcrRecognizer? liveOcrRecognizer;
   final bool beautifyHandwriting;
@@ -130,6 +133,7 @@ class InfiniteNoteCanvas extends StatefulWidget {
     required this.inputMode,
     required this.simulatedTiltDegrees,
     this.autoConvertToFont = false,
+    this.reviewBottomInset = 12,
     this.liveOcrRecognizer,
     this.beautifyHandwriting = false,
     this.eraseHighlighterOnly = false,
@@ -362,6 +366,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       LinkedHashMap();
   int _meshCachePoints = 0;
   bool _tileRefreshScheduled = false;
+  Timer? _tileIdleTimer;
+  static const _tileEditIdleDelay = Duration(milliseconds: 180);
 
   ui.Vertices? _committedMesh(Stroke stroke) {
     final hit = _committedMeshCache.remove(stroke);
@@ -501,6 +507,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     _laserClearTimer?.cancel();
     _holdStillTimer?.cancel();
     _zoomDebounceTimer?.cancel();
+    _tileIdleTimer?.cancel();
     _panInertiaCtrl.dispose();
     _tileCache.disposeAll();
     _bgPageImage?.dispose();
@@ -518,6 +525,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     super.didUpdateWidget(oldWidget);
     _touchFilter.inputMode = widget.inputMode;
     if (oldWidget.page.id != widget.page.id) {
+      _tileIdleTimer?.cancel();
+      _tileIdleTimer = null;
       // History belongs to a page. Reusing it can alter a different page.
       _undoStack.clear();
       _redoStack.clear();
@@ -750,13 +759,19 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
 
   void _markDirty(Rect worldRect) {
     _tileCache.markDirty(widget.page.id, worldRect);
-    // Do not synchronously tessellate a full dirty tile inside pointer-up.
-    // The authoritative vector fallback covers it during the handoff.
-    _scheduleTileRefresh();
+    // Rapid pen lifts/eraser moves often dirty the same tile repeatedly.
+    // Keep displaying authoritative vectors, and rasterize only after the
+    // edit burst settles. This avoids queuing offscreen GPU work during ink.
+    _tileIdleTimer?.cancel();
+    _tileIdleTimer = Timer(_tileEditIdleDelay, () {
+      _tileIdleTimer = null;
+      if (mounted) _ensureTiles(_visibleWorld());
+    });
   }
 
   void _ensureTiles(Rect visibleWorld) {
     if (_screenSize.isEmpty ||
+        _tileIdleTimer != null ||
         _isDrawingLiveStroke ||
         _pendingTiles.length >= 4) return;
     final tx0 = StrokeTileCache.tileCoord(visibleWorld.left);
@@ -3312,6 +3327,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
             children: [
               RepaintBoundary(
                 child: CustomPaint(
+                  isComplex: true,
                   painter: CanvasRenderer(
                     paperConfig: widget.page.paperConfig,
                     frameState: _frameState,
@@ -3342,6 +3358,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
               ),
               RepaintBoundary(
                 child: CustomPaint(
+                  willChange: true,
                   painter: CanvasLiveOverlayRenderer(
                     frameState: _frameState,
                     devicePixelRatio: cappedDpr,
@@ -3364,7 +3381,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
           Positioned(
             left: 16,
             right: 16,
-            bottom: 12,
+            bottom: widget.reviewBottomInset,
             child: Align(
               alignment: Alignment.bottomRight,
               child: _buildLiveOcrReview(),

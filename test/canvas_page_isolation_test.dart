@@ -1,4 +1,5 @@
 import 'dart:ui' show PointerDeviceKind;
+import 'package:custom_note_app/canvas/canvas_renderer.dart';
 import 'package:custom_note_app/engine/input_controller.dart';
 import 'package:custom_note_app/models/notebook_models.dart';
 import 'package:custom_note_app/widgets/infinite_note_canvas.dart';
@@ -217,5 +218,32 @@ void main() {
     expect(secondFirstPt.x, closeTo(200, 2));
     expect(secondFirstPt.y, closeTo(200, 2));
     await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets('rapid pen lifts coalesce offscreen tile raster requests',
+      (tester) async {
+    final key = GlobalKey<InfiniteNoteCanvasState>();
+    final note = page('tile-burst');
+    await tester
+        .pumpWidget(canvas(key, note, DrawingInputMode.universalStylus));
+    final render = tester.widget<CustomPaint>(find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.painter is CanvasRenderer));
+    final cache = (render.painter! as CanvasRenderer).tileCache;
+    expect(cache.rasterizeRequestCount, 0);
+    for (var i = 0; i < 6; i++) {
+      final gesture = await tester.startGesture(Offset(150, 160 + i * 10),
+          kind: PointerDeviceKind.stylus);
+      await gesture.moveBy(const Offset(40, 12));
+      await gesture.moveBy(const Offset(40, 8));
+      await gesture.up();
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(note.strokes, hasLength(i + 1));
+      expect(cache.rasterizeRequestCount, 0,
+          reason: 'offscreen jobs should wait until the writing burst settles');
+    }
+    await tester.pump(const Duration(milliseconds: 180));
+    expect(cache.rasterizeRequestCount, 1,
+        reason: 'all six commits fall in the same tile');
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
   });
 }
