@@ -82,6 +82,10 @@ class CanvasRenderer extends CustomPainter {
   final String pageId;
   final int cacheRevision;
 
+  /// Draw authoritative vectors whenever no clean image is available. The
+  /// callback is clipped to the tile, so neither previous nor new ink flashes.
+  final void Function(Canvas canvas, ui.Rect worldRect)? drawVectorTile;
+
   /// Text blocks, stickers, sticky notes & images rendered in world space.
   final List<TextNoteBlock> textBlocks;
   final List<StickerItem> stickers;
@@ -103,6 +107,7 @@ class CanvasRenderer extends CustomPainter {
     required this.tileCache,
     required this.pageId,
     required this.cacheRevision,
+    this.drawVectorTile,
     this.textBlocks = const [],
     this.stickers = const [],
     this.stickyNotes = const [],
@@ -161,7 +166,8 @@ class CanvasRenderer extends CustomPainter {
       );
       canvas.drawImageRect(
         pdfImg,
-        ui.Rect.fromLTWH(0, 0, pdfImg.width.toDouble(), pdfImg.height.toDouble()),
+        ui.Rect.fromLTWH(
+            0, 0, pdfImg.width.toDouble(), pdfImg.height.toDouble()),
         dest,
         Paint()..filterQuality = FilterQuality.medium,
       );
@@ -260,7 +266,8 @@ class CanvasRenderer extends CustomPainter {
     canvas.rotate(rulerAngleRad);
 
     final rect = ui.RRect.fromRectAndRadius(
-      ui.Rect.fromCenter(center: ui.Offset.zero, width: rulerLen, height: rulerH),
+      ui.Rect.fromCenter(
+          center: ui.Offset.zero, width: rulerLen, height: rulerH),
       const ui.Radius.circular(10),
     );
     canvas.drawRRect(
@@ -341,8 +348,6 @@ class CanvasRenderer extends CustomPainter {
             }
           }
         }
-        if (image == null) continue;
-
         final tileWorld = ui.Rect.fromLTWH(
           tx * kTileSize.toDouble(),
           ty * kTileSize.toDouble(),
@@ -350,10 +355,23 @@ class CanvasRenderer extends CustomPainter {
           kTileSize.toDouble(),
         );
 
+        if (image == null) {
+          final fallback = drawVectorTile;
+          if (fallback != null) {
+            canvas.save();
+            canvas.clipRect(tileWorld, doAntiAlias: false);
+            fallback(canvas, tileWorld);
+            canvas.restore();
+          }
+          continue;
+        }
         canvas.drawImageRect(
           image,
           ui.Rect.fromLTWH(
-            0, 0, image.width.toDouble(), image.height.toDouble(),
+            0,
+            0,
+            image.width.toDouble(),
+            image.height.toDouble(),
           ),
           tileWorld,
           solidPaint,
@@ -377,9 +395,8 @@ class CanvasRenderer extends CustomPainter {
         final formattedText = switch (block.listType) {
           'bullet' => block.text
               .split('\n')
-              .map((l) => l.trim().isEmpty || l.trimLeft().startsWith('•')
-                  ? l
-                  : '• $l')
+              .map((l) =>
+                  l.trim().isEmpty || l.trimLeft().startsWith('•') ? l : '• $l')
               .join('\n'),
           'checkbox' => block.text
               .split('\n')
@@ -462,7 +479,8 @@ class CanvasRenderer extends CustomPainter {
           dest,
           Paint()
             ..filterQuality = FilterQuality.medium
-            ..color = Color.fromRGBO(255, 255, 255, item.opacity.clamp(0.1, 1.0)),
+            ..color =
+                Color.fromRGBO(255, 255, 255, item.opacity.clamp(0.1, 1.0)),
         );
         canvas.restore();
       } else {

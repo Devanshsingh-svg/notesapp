@@ -1,3 +1,4 @@
+import 'dart:ui' show PointerDeviceKind;
 import 'package:custom_note_app/engine/input_controller.dart';
 import 'package:custom_note_app/models/notebook_models.dart';
 import 'package:custom_note_app/widgets/infinite_note_canvas.dart';
@@ -74,6 +75,91 @@ void main() {
     await tester.pump();
     expect(note.strokes.single.id, 'original');
     expect(note.strokes.single.points.length, 9);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('palm release cannot finish or move the active stylus stroke',
+      (tester) async {
+    final key = GlobalKey<InfiniteNoteCanvasState>();
+    final note = page('palm');
+    await tester
+        .pumpWidget(canvas(key, note, DrawingInputMode.universalStylus));
+    final pen = await tester.startGesture(const Offset(200, 200),
+        pointer: 1, kind: PointerDeviceKind.stylus);
+    await pen.moveBy(const Offset(40, 0));
+    final palm = await tester.startGesture(const Offset(400, 350), pointer: 2);
+    await palm.moveBy(const Offset(40, 50));
+    await palm.up();
+    await tester.pump();
+    expect(note.strokes, isEmpty);
+    expect(key.currentState!.zoom, 1.0);
+    await pen.moveBy(const Offset(60, 0));
+    await pen.up();
+    await tester.pump();
+    expect(note.strokes, hasLength(1));
+    expect(note.strokes.single.points.last.x, closeTo(300, 1));
+    expect(
+        note.strokes.single.points.every((p) => (p.y - 200).abs() < 1), isTrue);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('secondary pointer cancel does not erase the live stylus stroke',
+      (tester) async {
+    final key = GlobalKey<InfiniteNoteCanvasState>();
+    final note = page('palm_cancel');
+    await tester
+        .pumpWidget(canvas(key, note, DrawingInputMode.universalStylus));
+    final pen = await tester.startGesture(const Offset(100, 150),
+        pointer: 1, kind: PointerDeviceKind.stylus);
+    final palm = await tester.startGesture(const Offset(300, 300), pointer: 2);
+    await palm.cancel();
+    await pen.moveBy(const Offset(100, 0));
+    await pen.up();
+    await tester.pump();
+    expect(note.strokes.single.points.last.x, closeTo(200, 1));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('pinch does not leave finger ink or interfere with next stroke',
+      (tester) async {
+    final key = GlobalKey<InfiniteNoteCanvasState>();
+    final note = page('pinch');
+    await tester
+        .pumpWidget(canvas(key, note, DrawingInputMode.universalStylus));
+    final first = await tester.startGesture(const Offset(250, 250), pointer: 1);
+    final second =
+        await tester.startGesture(const Offset(400, 250), pointer: 2);
+    await first.moveBy(const Offset(-30, 0));
+    await second.moveBy(const Offset(40, 0));
+    await first.moveBy(const Offset(-45, 0));
+    await second.moveBy(const Offset(55, 0));
+    await tester.pump();
+    expect(key.currentState!.zoom, greaterThan(1));
+    await first.up();
+    await second.up();
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(note.strokes, isEmpty);
+    await tester.dragFrom(const Offset(200, 200), const Offset(100, 50));
+    await tester.pump();
+    expect(note.strokes, hasLength(1));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('coalescing live mesh frames retains all accepted input points',
+      (tester) async {
+    final key = GlobalKey<InfiniteNoteCanvasState>();
+    final note = page('sample_preservation');
+    await tester
+        .pumpWidget(canvas(key, note, DrawingInputMode.universalStylus));
+    final pen = await tester.startGesture(const Offset(100, 200),
+        kind: PointerDeviceKind.stylus);
+    for (var i = 0; i < 20; i++) {
+      await pen.moveBy(const Offset(5, 0));
+    }
+    await pen.up();
+    await tester.pump();
+    expect(note.strokes.single.points, hasLength(21));
+    expect(note.strokes.single.points.last.x, closeTo(200, 1));
     await tester.pumpWidget(const SizedBox());
   });
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -256,6 +257,39 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   double _activeStrokeOpacity = 1.0;
   bool _activeStrokeIsFilled = false;
   bool _isDrawingLiveStroke = false;
+  int? _interactionPointer;
+  PointerDeviceKind? _interactionKind;
+  int? _liveMeshFrameId;
+
+  bool get _stylusInteraction =>
+      _interactionKind == PointerDeviceKind.stylus ||
+      _interactionKind == PointerDeviceKind.invertedStylus;
+
+  void _cancelLiveMeshFrame() {
+    final id = _liveMeshFrameId;
+    if (id != null) SchedulerBinding.instance.cancelFrameCallbackWithId(id);
+    _liveMeshFrameId = null;
+  }
+
+  // Retain every accepted input point, but tessellate at most once per display frame.
+  void _scheduleLiveMesh() {
+    if (_liveMeshFrameId != null) return;
+    _liveMeshFrameId = SchedulerBinding.instance.scheduleFrameCallback((_) {
+      _liveMeshFrameId = null;
+      if (!mounted || !_isDrawingLiveStroke || _activePoints.isEmpty) return;
+      _activeVertices = StrokeTessellator.tessellateLiveBuffer(
+        _activePoints,
+        colorHex: _activeStrokeColorHex,
+        lineWidth: _activeStrokeWidth,
+        toolType: _activeStrokeToolType,
+        opacity: _activeStrokeOpacity,
+        // Fixed extrapolation causes the tip to overshoot and snap back on
+        // turns, especially with uneven emulator/touch event timing.
+        appendPredictedPoint: false,
+      );
+      _frameState.notifyLiveOnly();
+    });
+  }
 
   // Legacy holder for shape preview tool
   Stroke? _currentStroke;
@@ -311,6 +345,38 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   final StrokeSpatialIndex _spatialIndex = StrokeSpatialIndex();
   late final StrokeTileCache _tileCache;
   final Map<TileKey, Object> _pendingTiles = {};
+  // Bounded LRU, keyed by stroke identity. Edits create new Stroke objects.
+  final LinkedHashMap<Stroke, ui.Vertices> _committedMeshCache =
+      LinkedHashMap();
+  int _meshCachePoints = 0;
+  bool _tileRefreshScheduled = false;
+
+  ui.Vertices? _committedMesh(Stroke stroke) {
+    final hit = _committedMeshCache.remove(stroke);
+    if (hit != null) {
+      _committedMeshCache[stroke] = hit;
+      return hit;
+    }
+    final mesh = StrokeTessellator.tessellateSingle(stroke);
+    if (mesh == null || stroke.points.length > 60000) return mesh;
+    _committedMeshCache[stroke] = mesh;
+    _meshCachePoints += stroke.points.length;
+    while (_committedMeshCache.length > 384 || _meshCachePoints > 60000) {
+      final victim = _committedMeshCache.keys.first;
+      _committedMeshCache.remove(victim);
+      _meshCachePoints -= victim.points.length;
+    }
+    return mesh;
+  }
+
+  void _scheduleTileRefresh() {
+    if (_tileRefreshScheduled) return;
+    _tileRefreshScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _tileRefreshScheduled = false;
+      if (mounted && !_isDrawingLiveStroke) _ensureTiles(_visibleWorld());
+    });
+  }
 
   int get _zoomBucket => _frameState.zoomBucket;
   set _zoomBucket(int v) => _frameState.zoomBucket = v;
@@ -404,6 +470,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
 
   @override
   void dispose() {
+    _cancelLiveMeshFrame();
     _autoConvertTimer?.cancel();
     HandwritingOcrService.instance.digitalInkReady.removeListener(
       _onOcrModelReady,
@@ -440,8 +507,11 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       clearSelection();
       _panInertiaCtrl.stop();
       _isScalingOrPanning = false;
+      _cancelInteraction();
       _pendingTiles.removeWhere((k, _) => k.pageId == oldWidget.page.id);
       _tileCache.disposePage(oldWidget.page.id);
+      _committedMeshCache.clear();
+      _meshCachePoints = 0;
     }
     if (oldWidget.page.id != widget.page.id ||
         (oldWidget.autoConvertToFont && !widget.autoConvertToFont)) {
@@ -663,19 +733,29 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
 
   void _markDirty(Rect worldRect) {
     _tileCache.markDirty(widget.page.id, worldRect);
-    _ensureTiles(_visibleWorld());
+    // Do not synchronously tessellate a full dirty tile inside pointer-up.
+    // The authoritative vector fallback covers it during the handoff.
+    _scheduleTileRefresh();
   }
 
   void _ensureTiles(Rect visibleWorld) {
-    if (_screenSize.isEmpty) return;
+    if (_screenSize.isEmpty ||
+        _isDrawingLiveStroke ||
+        _pendingTiles.length >= 4) return;
     final tx0 = StrokeTileCache.tileCoord(visibleWorld.left);
     final ty0 = StrokeTileCache.tileCoord(visibleWorld.top);
     final tx1 = StrokeTileCache.tileCoord(visibleWorld.right);
     final ty1 = StrokeTileCache.tileCoord(visibleWorld.bottom);
-    var scheduled = 0;
+    final visibleTileCount = (tx1 - tx0 + 1) * (ty1 - ty0 + 1);
+    final rasterScale = (_zoomBucket / 2.0).clamp(1.0, 3.0);
+    final bytesPerTile = (kTileSize * rasterScale).round() *
+        (kTileSize * rasterScale).round() *
+        4;
+    final canFillViewport = visibleTileCount <=
+        math.min(kTileCacheMaxTiles, kTileCacheCapBytes ~/ bytesPerTile);
     for (var ty = ty0; ty <= ty1; ty++) {
       for (var tx = tx0; tx <= tx1; tx++) {
-        if (scheduled > 16) break;
+        if (_pendingTiles.length >= 4) break;
         final key = TileKey(
           pageId: widget.page.id,
           tileX: tx,
@@ -700,16 +780,15 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         }
         final request = Object();
         _pendingTiles[key] = request;
-        scheduled++;
         _tileCache.getTile(key).then(
           (image) {
             if (!mounted || !identical(_pendingTiles[key], request)) return;
             _pendingTiles.remove(key);
             _frameState.notifyFrame();
-            if (image == null &&
+            if (canFillViewport &&
                 key.pageId == widget.page.id &&
                 key.zoomBucket == _zoomBucket) {
-              _ensureTiles(_visibleWorld());
+              _scheduleTileRefresh();
             }
           },
           onError: (Object error, StackTrace stack) {
@@ -720,7 +799,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
           },
         );
       }
-      if (scheduled > 16) break;
+      if (_pendingTiles.length >= 4) break;
     }
   }
 
@@ -1439,18 +1518,46 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       }
     }
 
+    _touchFilter.inputMode = widget.inputMode;
+    _touchFilter.registerPointerDown(event);
+    final isStylus = event.kind == PointerDeviceKind.stylus ||
+        event.kind == PointerDeviceKind.invertedStylus;
+    final isTouch = event.kind == PointerDeviceKind.touch;
+    final accepted = widget.toolMode == CanvasToolMode.pan ||
+        _touchFilter.shouldAcceptDrawingEvent(event);
+
+    if (_interactionPointer != null) {
+      // A second finger can promote a finger gesture into pinch-to-zoom, but
+      // never steal a stylus stroke. A real stylus takes priority over touch.
+      final startsPinch = accepted &&
+          isTouch &&
+          _interactionKind == PointerDeviceKind.touch &&
+          _activeTouchPointers.length >= 2;
+      if (startsPinch || (isStylus && !_stylusInteraction)) {
+        _cancelInteraction();
+      } else {
+        return;
+      }
+      if (startsPinch) return;
+    }
+    if (!accepted || (isTouch && _activeTouchPointers.length >= 2)) return;
+    if (isTouch &&
+        widget.eraserPencilOnly &&
+        (widget.toolMode == CanvasToolMode.strokeEraser ||
+            widget.toolMode == CanvasToolMode.precisionEraser)) return;
+    _interactionPointer = event.pointer;
+    _interactionKind = event.kind;
+    // Camera inertia must stop before converting screen positions to ink.
+    _panInertiaCtrl.stop();
+    _isScalingOrPanning = false;
+
     if (widget.toolMode == CanvasToolMode.pan) {
-      _panInertiaCtrl.stop();
       _panDragging = true;
       _panVelocity = Offset.zero;
       _lastPanScreen = event.localPosition;
       _lastPanTime = DateTime.now();
       return;
     }
-
-    _touchFilter.inputMode = widget.inputMode;
-    _touchFilter.registerPointerDown(event);
-    if (!_touchFilter.shouldAcceptDrawingEvent(event)) return;
 
     // Interactive ruler hit test in screen space
     if (_hitTestRuler(event.localPosition)) {
@@ -1695,6 +1802,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   }
 
   void _onPointerMove(PointerMoveEvent event) {
+    if (_interactionPointer != event.pointer) return;
     if (widget.toolMode == CanvasToolMode.pan && _panDragging) {
       final now = DateTime.now();
       final delta =
@@ -1890,15 +1998,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       }
     }
 
-    _activeVertices = StrokeTessellator.tessellateLiveBuffer(
-      _activePoints,
-      colorHex: _activeStrokeColorHex,
-      lineWidth: _activeStrokeWidth,
-      toolType: _activeStrokeToolType,
-      opacity: _activeStrokeOpacity,
-      appendPredictedPoint: true,
-    );
-    _frameState.notifyLiveOnly();
+    _scheduleLiveMesh();
   }
 
   void _onPointerHeldStill() {
@@ -2029,23 +2129,30 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   }
 
   void _onPointerUp(PointerUpEvent event) {
-    _holdStillTimer?.cancel();
-    _holdAnchorWorld = null;
-    _snappedDuringHold = false;
-
     if (event.kind == PointerDeviceKind.touch) {
       _activeTouchPointers.remove(event.pointer);
       if (_activeTouchPointers.isEmpty) {
         final durMs = _touchGestureStart == null
             ? 999
             : DateTime.now().difference(_touchGestureStart!).inMilliseconds;
-        if (_maxTouchPointersInGesture == 3 && durMs < 460) {
+        if (!_stylusInteraction &&
+            _maxTouchPointersInGesture == 3 &&
+            durMs < 460) {
           widget.onThreeFingerTap?.call();
         }
         _maxTouchPointersInGesture = 0;
         _touchGestureStart = null;
       }
     }
+
+    _touchFilter.registerPointerUpOrCancel(event);
+    if (_interactionPointer != event.pointer) return;
+    _interactionPointer = null;
+    _interactionKind = null;
+    _cancelLiveMeshFrame();
+    _holdStillTimer?.cancel();
+    _holdAnchorWorld = null;
+    _snappedDuringHold = false;
 
     if (widget.toolMode == CanvasToolMode.pan) {
       _panDragging = false;
@@ -2054,8 +2161,6 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       _startPanInertia(_panVelocity);
       return;
     }
-
-    _touchFilter.registerPointerUpOrCancel(event);
 
     if (_draggingRuler || _rotatingRuler) {
       _draggingRuler = false;
@@ -2241,13 +2346,33 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   }
 
   void _onPointerCancel(PointerCancelEvent event) {
-    _holdStillTimer?.cancel();
     _touchFilter.registerPointerUpOrCancel(event);
+    _activeTouchPointers.remove(event.pointer);
+    if (_activeTouchPointers.isEmpty) {
+      _maxTouchPointersInGesture = 0;
+      _touchGestureStart = null;
+    }
+    if (_interactionPointer != event.pointer) return;
+    _cancelInteraction();
+  }
+
+  void _cancelInteraction() {
+    _cancelLiveMeshFrame();
+    _interactionPointer = null;
+    _interactionKind = null;
+    _panDragging = false;
+    _lastPanScreen = null;
+    _lastPanTime = null;
+    _holdStillTimer?.cancel();
+    _holdAnchorWorld = null;
+    _snappedDuringHold = false;
     _draggingRuler = false;
     _rotatingRuler = false;
     _draggingSelection = false;
     _draggingTextBlock = null;
     _draggingSticker = null;
+    _draggingStickyNote = null;
+    _draggingImage = null;
     _shapeStartWorld = null;
     _isDrawingLiveStroke = false;
     _activePoints.clear();
@@ -2259,6 +2384,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     _frameState.activeFilledColor = null;
     _eraserCursorWorld = null;
     _frameState.notifyFrame();
+    _scheduleTileRefresh();
   }
 
   Offset _snapToRulerIfClose(Offset worldPos) {
@@ -3027,31 +3153,50 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     );
     final imageSize = (tileLogical * scale).round();
 
-    final ids = _spatialIndex.queryRect(worldRect);
-    final strokes = <Stroke>[];
-    for (final id in ids) {
-      final s = _spatialIndex.stroke(id);
-      if (s != null) strokes.add(s);
-    }
-
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
     canvas.save();
     canvas.clipRect(
-      Rect.fromLTWH(0, 0, imageSize.toDouble(), imageSize.toDouble()),
-    );
+        Rect.fromLTWH(0, 0, imageSize.toDouble(), imageSize.toDouble()));
     canvas.scale(scale);
     canvas.translate(-worldRect.left, -worldRect.top);
+    _paintCommittedTile(canvas, worldRect,
+        shaderOffset: Offset(-worldRect.left * scale, -worldRect.top * scale),
+        scale: scale,
+        dpr: 1.0);
+    canvas.restore();
 
+    final picture = recorder.endRecording();
+    try {
+      return await picture.toImage(imageSize, imageSize);
+    } finally {
+      picture.dispose();
+    }
+  }
+
+  void _paintCommittedTile(
+    Canvas canvas,
+    Rect worldRect, {
+    required Offset shaderOffset,
+    required double scale,
+    required double dpr,
+  }) {
+    final ids = _spatialIndex.queryRect(worldRect);
+    final strokes = <Stroke>[];
+    for (final id in ids) {
+      final stroke = _spatialIndex.stroke(id);
+      if (stroke != null && stroke.bounds.overlaps(worldRect))
+        strokes.add(stroke);
+    }
     final solidPaint = Paint()..isAntiAlias = true;
     Paint? grainPaint;
     final shader = _grainShader;
     if (shader != null) {
       shader
-        ..setFloat(0, -worldRect.left * scale)
-        ..setFloat(1, -worldRect.top * scale)
+        ..setFloat(0, shaderOffset.dx)
+        ..setFloat(1, shaderOffset.dy)
         ..setFloat(2, scale)
-        ..setFloat(3, 1.0)
+        ..setFloat(3, dpr)
         ..setFloat(4, 0.85);
       grainPaint = Paint()
         ..isAntiAlias = true
@@ -3082,7 +3227,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         }
         continue;
       }
-      final vertices = StrokeTessellator.tessellateSingle(stroke);
+      final vertices = _committedMesh(stroke);
       if (vertices == null) continue;
 
       if (stroke.hasTiltShading && grainPaint != null) {
@@ -3093,19 +3238,16 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         canvas.drawVertices(vertices, BlendMode.srcOver, paint);
       }
     }
-    canvas.restore();
-
-    final picture = recorder.endRecording();
-    try {
-      return await picture.toImage(imageSize, imageSize);
-    } finally {
-      picture.dispose();
-    }
   }
 
   @override
-  Widget build(BuildContext context) {
-    _screenSize = MediaQuery.sizeOf(context);
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, constraints) =>
+            _buildCanvas(context, constraints.biggest),
+      );
+
+  Widget _buildCanvas(BuildContext context, Size viewportSize) {
+    _screenSize = viewportSize;
     final cappedDpr = math.min(MediaQuery.devicePixelRatioOf(context), 2.0);
     _ensureTiles(_visibleWorld());
 
@@ -3146,7 +3288,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         onPointerUp: _onPointerUp,
         onPointerCancel: _onPointerCancel,
         onPointerSignal: (signal) {
-          if (signal is PointerScrollEvent) {
+          if (signal is PointerScrollEvent && _interactionPointer == null) {
             final scaleFactor = signal.scrollDelta.dy > 0 ? 0.92 : 1.08;
             final newZoom = (_zoom * scaleFactor).clamp(0.25, 5.0);
             final focal = signal.localPosition;
@@ -3160,7 +3302,9 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         child: GestureDetector(
           onDoubleTap: widget.toolMode == CanvasToolMode.pan ? resetZoom : null,
           onScaleStart: (details) {
-            if (widget.inputMode == DrawingInputMode.universalStylus &&
+            if (_stylusInteraction ||
+                _interactionPointer != null ||
+                _activeTouchPointers.length < 2 ||
                 details.pointerCount < 2) {
               _isScalingOrPanning = false;
               return;
@@ -3173,14 +3317,15 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
           },
           onScaleUpdate: (details) {
             if (!_isScalingOrPanning ||
-                (widget.inputMode == DrawingInputMode.universalStylus &&
-                    details.pointerCount < 2)) {
+                _stylusInteraction ||
+                _interactionPointer != null ||
+                details.pointerCount < 2) {
               return;
             }
             final newZoom = (_zoomStart * details.scale).clamp(0.25, 5.0);
-            final focalDelta = details.localFocalPoint - _focalStart;
+            final anchoredWorld = (_focalStart - _offsetStart) / _zoomStart;
             _zoom = newZoom;
-            _cameraOffset = _offsetStart + focalDelta;
+            _cameraOffset = details.localFocalPoint - anchoredWorld * newZoom;
             _frameState.notifyFrame();
             widget.onZoomChanged?.call(newZoom);
           },
@@ -3206,6 +3351,13 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
                     tileCache: _tileCache,
                     pageId: widget.page.id,
                     cacheRevision: _tileCache.rasterizeCount,
+                    drawVectorTile: (canvas, rect) => _paintCommittedTile(
+                      canvas,
+                      rect,
+                      shaderOffset: _cameraOffset,
+                      scale: _zoom,
+                      dpr: cappedDpr,
+                    ),
                     textBlocks: widget.page.textBlocks,
                     stickers: widget.page.stickers,
                     stickyNotes: widget.page.stickyNotes,
