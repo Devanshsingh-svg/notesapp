@@ -260,6 +260,26 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   int? _interactionPointer;
   PointerDeviceKind? _interactionKind;
   int? _liveMeshFrameId;
+  IncrementalLiveMesh? _incrementalMesh;
+
+  void _updateLiveMesh({bool reset = false}) {
+    if (reset || _incrementalMesh == null) {
+      _incrementalMesh = IncrementalLiveMesh(
+        colorHex: _activeStrokeColorHex,
+        lineWidth: _activeStrokeWidth,
+        toolType: _activeStrokeToolType,
+        opacity: _activeStrokeOpacity,
+      );
+    }
+    final mesh = _incrementalMesh!;
+    final sw = Stopwatch()..start();
+    mesh.update(_activePoints);
+    sw.stop();
+    _frameState.activeMeshChunks = mesh.frozenChunks;
+    _frameState.activeVertices = mesh.tail;
+    InkwellPerfMonitor.instance
+        .recordLiveMeshMs(sw.elapsedMicroseconds / 1000.0);
+  }
 
   bool get _stylusInteraction =>
       _interactionKind == PointerDeviceKind.stylus ||
@@ -277,16 +297,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     _liveMeshFrameId = SchedulerBinding.instance.scheduleFrameCallback((_) {
       _liveMeshFrameId = null;
       if (!mounted || !_isDrawingLiveStroke || _activePoints.isEmpty) return;
-      _activeVertices = StrokeTessellator.tessellateLiveBuffer(
-        _activePoints,
-        colorHex: _activeStrokeColorHex,
-        lineWidth: _activeStrokeWidth,
-        toolType: _activeStrokeToolType,
-        opacity: _activeStrokeOpacity,
-        // Fixed extrapolation causes the tip to overshoot and snap back on
-        // turns, especially with uneven emulator/touch event timing.
-        appendPredictedPoint: false,
-      );
+      _updateLiveMesh();
       _frameState.notifyLiveOnly();
     });
   }
@@ -429,7 +440,12 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
 
   Offset? get _eraserCursorWorld => _frameState.eraserCursorWorld;
   set _eraserCursorWorld(Offset? v) => _frameState.eraserCursorWorld = v;
-  set _activeVertices(ui.Vertices? v) => _frameState.activeVertices = v;
+  set _activeVertices(ui.Vertices? v) {
+    _incrementalMesh = null;
+    _frameState.activeMeshChunks = const [];
+    _frameState.activeVertices = v;
+  }
+
   Path? get _lassoPath => _frameState.lassoPath;
   set _lassoPath(Path? v) => _frameState.lassoPath = v;
   Rect? get _selectionBounds => _frameState.selectionBounds;
@@ -1774,20 +1790,14 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     _activeStrokeOpacity = widget.strokeOpacity;
     _activeStrokeIsFilled = false;
     _isDrawingLiveStroke = true;
+    InkwellPerfMonitor.instance.markInkSample();
 
     _activePoints
       ..clear()
       ..add(firstPoint);
 
     _holdAnchorWorld = snappedWorld;
-    _activeVertices = StrokeTessellator.tessellateLiveBuffer(
-      _activePoints,
-      colorHex: _activeStrokeColorHex,
-      lineWidth: _activeStrokeWidth,
-      toolType: _activeStrokeToolType,
-      opacity: _activeStrokeOpacity,
-      appendPredictedPoint: false,
-    );
+    _updateLiveMesh(reset: true);
     _frameState.activeIsTilted = !isHighlighter && firstPoint.altitude < 1.22;
     _frameState.activeFilledPath = null;
     _frameState.activeFilledColor = null;
@@ -1975,6 +1985,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     );
 
     _activePoints.add(pt);
+    InkwellPerfMonitor.instance.markInkSample();
     if (pt.altitude < 1.22 && _activeStrokeToolType != 'highlighter') {
       _frameState.activeIsTilted = true;
     }
@@ -2022,14 +2033,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       _activePoints
         ..clear()
         ..addAll(pts);
-      _activeVertices = StrokeTessellator.tessellateLiveBuffer(
-        _activePoints,
-        colorHex: _activeStrokeColorHex,
-        lineWidth: _activeStrokeWidth,
-        toolType: _activeStrokeToolType,
-        opacity: _activeStrokeOpacity,
-        appendPredictedPoint: false,
-      );
+      _updateLiveMesh(reset: true);
       _frameState.notifyLiveOnly();
       return;
     }
@@ -2041,14 +2045,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       _activePoints
         ..clear()
         ..addAll(snappedPts);
-      _activeVertices = StrokeTessellator.tessellateLiveBuffer(
-        _activePoints,
-        colorHex: _activeStrokeColorHex,
-        lineWidth: _activeStrokeWidth,
-        toolType: _activeStrokeToolType,
-        opacity: _activeStrokeOpacity,
-        appendPredictedPoint: false,
-      );
+      _updateLiveMesh(reset: true);
       _frameState.notifyLiveOnly();
     }
   }

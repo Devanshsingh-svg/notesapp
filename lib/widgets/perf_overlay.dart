@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../engine/stroke_tessellator.dart';
 import '../models/notebook_models.dart';
@@ -17,11 +19,36 @@ class InkwellPerfOverlay extends StatefulWidget {
 
 class _InkwellPerfOverlayState extends State<InkwellPerfOverlay> {
   String? _benchResult;
+  bool _finishingCapture = false;
+
+  Future<void> _toggleCapture() async {
+    final mon = InkwellPerfMonitor.instance;
+    if (!mon.isCapturing) {
+      mon.startCapture(View.of(context).display.refreshRate);
+      return;
+    }
+    setState(() => _finishingCapture = true);
+    // Timings are delivered in batches; allow the last batch to arrive.
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    final result = mon.finishCapture();
+    if (result != null) {
+      final json = jsonEncode(result);
+      debugPrint('INKWELL_FRAME_CAPTURE $json', wrapWidth: 100000);
+      try {
+        await Clipboard.setData(ClipboardData(text: json));
+      } catch (_) {
+        // The complete JSON remains available in the tagged device log.
+      }
+    }
+    if (mounted) setState(() => _finishingCapture = false);
+  }
 
   Future<void> _runSyntheticStrokeBenchmark() async {
     final frameTimesMs = <double>[];
     final points = <StrokePoint>[];
     final sw = Stopwatch();
+    final mesh = IncrementalLiveMesh(
+        colorHex: '#3D5AFE', lineWidth: 3.2, toolType: 'gel');
 
     // Simulate 120Hz stroke sampling for 240 points (~2s synthetic burst).
     for (int i = 0; i < 240; i++) {
@@ -34,13 +61,7 @@ class _InkwellPerfOverlayState extends State<InkwellPerfOverlay> {
       sw
         ..reset()
         ..start();
-      StrokeTessellator.tessellateLiveBuffer(
-        points,
-        colorHex: '#3D5AFE',
-        lineWidth: 3.2,
-        toolType: 'gel',
-        appendPredictedPoint: true,
-      );
+      mesh.update(points);
       sw.stop();
       frameTimesMs.add(sw.elapsedMicroseconds / 1000.0);
     }
@@ -143,20 +164,22 @@ class _InkwellPerfOverlayState extends State<InkwellPerfOverlay> {
                             ],
                           ),
                           const SizedBox(height: 8),
-                          Text(
-                            'FPS: ${mon.averageFps.toStringAsFixed(0)}  '
-                            'p50=${p50.toStringAsFixed(1)}ms  '
-                            'p95=${p95.toStringAsFixed(1)}ms',
-                          ),
-                          Text(
-                            'p99=${p99.toStringAsFixed(1)}ms  '
-                            'Long(>50ms): ${mon.longFrameCount}',
-                            style: TextStyle(
-                              color: mon.longFrameCount > 0
-                                  ? const Color(0xFFFF7B7B)
-                                  : const Color(0xFF5FD3A0),
+                          Text(mon.frameSampleCount == 0
+                              ? 'No Flutter frame samples yet'
+                              : 'Frames: ${mon.frameSampleCount}  total p50=${p50.toStringAsFixed(1)}ms  p95=${p95.toStringAsFixed(1)}ms'),
+                          if (mon.frameSampleCount > 0)
+                            Text(
+                                'Build p95=${mon.percentileBuildMs(.95).toStringAsFixed(1)}ms  raster p95=${mon.percentileRasterMs(.95).toStringAsFixed(1)}ms'),
+                          if (mon.frameSampleCount > 0)
+                            Text(
+                              'p99=${p99.toStringAsFixed(1)}ms  '
+                              'Long(>50ms): ${mon.longFrameCount}',
+                              style: TextStyle(
+                                color: mon.longFrameCount > 0
+                                    ? const Color(0xFFFF7B7B)
+                                    : const Color(0xFF5FD3A0),
+                              ),
                             ),
-                          ),
                           const SizedBox(height: 6),
                           SizedBox(
                             height: 26,
@@ -166,10 +189,9 @@ class _InkwellPerfOverlayState extends State<InkwellPerfOverlay> {
                             ),
                           ),
                           const SizedBox(height: 6),
-                          Text(
-                            'Input→Ink: p50=${inP50.toStringAsFixed(1)}ms '
-                            'p95=${inP95.toStringAsFixed(1)}ms',
-                          ),
+                          Text(mon.firstInkSampleCount == 0
+                              ? 'No first-ink UI samples yet'
+                              : 'First ink UI: p50=${inP50.toStringAsFixed(1)}ms p95=${inP95.toStringAsFixed(1)}ms'),
                           Text(
                             'Tiles: ${mon.activeTileCount}/64 (${mon.tileCacheExactMb.toStringAsFixed(1)} MB)  '
                             'RSS: ${mon.rssMb} MB',
@@ -185,6 +207,22 @@ class _InkwellPerfOverlayState extends State<InkwellPerfOverlay> {
                             ),
                           ],
                           const SizedBox(height: 8),
+                          Row(children: [
+                            Expanded(
+                                child: OutlinedButton(
+                              onPressed:
+                                  _finishingCapture ? null : _toggleCapture,
+                              child: Text(_finishingCapture
+                                  ? 'Collecting final frames...'
+                                  : mon.isCapturing
+                                      ? 'Stop & copy capture'
+                                      : 'Start frame capture'),
+                            )),
+                          ]),
+                          if (mon.lastCapture != null)
+                            Text(mon.lastCapture!['validFrameData'] == true
+                                ? 'Capture complete: ${mon.lastCapture!['frameCount']} frames'
+                                : 'Capture incomplete: no valid frame data'),
                           Row(
                             children: [
                               Expanded(
@@ -244,9 +282,7 @@ class _FrameHistogramPainter extends CustomPainter {
       final h = ((ms / 33.3) * size.height).clamp(2.0, size.height);
       final color = ms <= 16.7
           ? const Color(0xFF5FD3A0)
-          : (ms <= 25.0
-              ? const Color(0xFFF5B83D)
-              : const Color(0xFFFF7B7B));
+          : (ms <= 25.0 ? const Color(0xFFF5B83D) : const Color(0xFFFF7B7B));
       canvas.drawRect(
         Rect.fromLTWH(i * barW, size.height - h, barW - 0.5, h),
         Paint()..color = color,

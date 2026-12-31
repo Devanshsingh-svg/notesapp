@@ -16,6 +16,7 @@ class CanvasRenderFrameState extends ChangeNotifier {
   int zoomBucket = 4;
 
   ui.Vertices? activeVertices;
+  List<ui.Vertices> activeMeshChunks = const [];
   bool activeIsTilted = false;
   ui.Path? activeFilledPath;
   Color? activeFilledColor;
@@ -217,13 +218,16 @@ class CanvasRenderer extends CustomPainter {
             ..strokeWidth = hoverBrushRadius * 2.0,
         );
       }
-      if (vertices != null) {
+      if (vertices != null || frameState.activeMeshChunks.isNotEmpty) {
         final activePaint =
             activeIsTilted && grainPaint != null ? grainPaint : solidPaint;
         final blend = activeIsTilted && grainPaint != null
             ? BlendMode.modulate
             : BlendMode.srcOver;
-        canvas.drawVertices(vertices, blend, activePaint);
+        for (final chunk in frameState.activeMeshChunks) {
+          canvas.drawVertices(chunk, blend, activePaint);
+        }
+        if (vertices != null) canvas.drawVertices(vertices, blend, activePaint);
       }
 
       CanvasLiveOverlayRenderer.drawOverlays(
@@ -618,7 +622,7 @@ class CanvasLiveOverlayRenderer extends CustomPainter {
       );
     }
 
-    if (vertices != null) {
+    if (vertices != null || frameState.activeMeshChunks.isNotEmpty) {
       final solidPaint = Paint()..isAntiAlias = true;
       Paint activePaint = solidPaint;
       BlendMode blend = BlendMode.srcOver;
@@ -635,7 +639,10 @@ class CanvasLiveOverlayRenderer extends CustomPainter {
           ..shader = shader;
         blend = BlendMode.modulate;
       }
-      canvas.drawVertices(vertices, blend, activePaint);
+      for (final chunk in frameState.activeMeshChunks) {
+        canvas.drawVertices(chunk, blend, activePaint);
+      }
+      if (vertices != null) canvas.drawVertices(vertices, blend, activePaint);
     }
 
     drawOverlays(

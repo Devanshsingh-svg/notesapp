@@ -15,6 +15,42 @@ class InkwellPerfMonitor {
   final ValueNotifier<int> statsRevision = ValueNotifier(0);
 
   final ListQueue<double> _frameTotalMs = ListQueue(120);
+  final ListQueue<double> _frameBuildMs = ListQueue(120);
+  final ListQueue<double> _frameRasterMs = ListQueue(120);
+  FrameCapture? _capture;
+  bool get isCapturing => _capture != null;
+  Map<String, Object?>? lastCapture;
+
+  void startCapture(double refreshHz) {
+    startFrameTracking();
+    resetCounters();
+    _capture = FrameCapture(refreshHz: refreshHz);
+    lastCapture = null;
+    statsRevision.value++;
+  }
+
+  Map<String, Object?>? finishCapture() {
+    final capture = _capture;
+    if (capture == null) return null;
+    _capture = null;
+    final summary = capture.summary();
+    lastCapture = summary;
+    statsRevision.value++;
+    return summary;
+  }
+
+  void markInkSample() {
+    _capture?.acceptedInkSamples++;
+  }
+
+  void recordLiveMeshMs(double ms) {
+    _capture?.recordMesh(ms);
+  }
+
+  int get frameSampleCount => _frameTotalMs.length;
+  int get firstInkSampleCount => _inputLatencyMs.length;
+  double percentileBuildMs(double p) => _percentile(_frameBuildMs, p);
+  double percentileRasterMs(double p) => _percentile(_frameRasterMs, p);
   final ListQueue<double> _inputLatencyMs = ListQueue(64);
   final Map<String, double> _lastMeasureMs = {};
   final Map<String, int> _rebuildCounts = {};
@@ -43,8 +79,18 @@ class InkwellPerfMonitor {
   void _onReportTimings(List<FrameTiming> timings) {
     for (final timing in timings) {
       final totalMs = timing.totalSpan.inMicroseconds / 1000.0;
-      if (_frameTotalMs.length >= 120) _frameTotalMs.removeFirst();
+      final buildMs = timing.buildDuration.inMicroseconds / 1000.0;
+      final rasterMs = timing.rasterDuration.inMicroseconds / 1000.0;
+      if (_frameTotalMs.length >= 120) {
+        _frameTotalMs.removeFirst();
+        _frameBuildMs.removeFirst();
+        _frameRasterMs.removeFirst();
+      }
       _frameTotalMs.addLast(totalMs);
+      _frameBuildMs.addLast(buildMs);
+      _frameRasterMs.addLast(rasterMs);
+      _capture?.recordFrame(
+          buildMs: buildMs, rasterMs: rasterMs, totalMs: totalMs);
       if (totalMs > 50.0) _longFrameCount++;
     }
     _throttledNotify();
@@ -53,6 +99,7 @@ class InkwellPerfMonitor {
   void recordInputToPaintMs(double ms) {
     if (_inputLatencyMs.length >= 64) _inputLatencyMs.removeFirst();
     _inputLatencyMs.addLast(ms);
+    _capture?.recordFirstInk(ms);
     _throttledNotify();
   }
 
@@ -79,13 +126,6 @@ class InkwellPerfMonitor {
     }
   }
 
-  double get averageFps {
-    if (_frameTotalMs.isEmpty) return 60.0;
-    final avgMs = _frameTotalMs.reduce((a, b) => a + b) / _frameTotalMs.length;
-    if (avgMs <= 0.1) return 120.0;
-    return (1000.0 / avgMs).clamp(1.0, 120.0);
-  }
-
   double percentileFrameMs(double p) => _percentile(_frameTotalMs, p);
   double percentileInputMs(double p) => _percentile(_inputLatencyMs, p);
   int get longFrameCount => _longFrameCount;
@@ -107,6 +147,8 @@ class InkwellPerfMonitor {
 
   void resetCounters() {
     _frameTotalMs.clear();
+    _frameBuildMs.clear();
+    _frameRasterMs.clear();
     _inputLatencyMs.clear();
     _longFrameCount = 0;
     _rebuildCounts.clear();
@@ -119,4 +161,90 @@ class InkwellPerfMonitor {
     final idx = ((sorted.length - 1) * p).round().clamp(0, sorted.length - 1);
     return sorted[idx];
   }
+}
+
+/// A bounded, explicit device-observation session. Times are Flutter pipeline
+/// durations, not display presentation intervals or physical stylus latency.
+class FrameCapture {
+  static const int maxSamples = 12000;
+  final double refreshHz;
+  final Stopwatch _clock = Stopwatch()..start();
+  final List<double> _build = [],
+      _raster = [],
+      _total = [],
+      _mesh = [],
+      _firstInk = [];
+  int acceptedInkSamples = 0;
+  int droppedFrameSamples = 0;
+  int overBudgetStageFrames = 0;
+
+  FrameCapture({required this.refreshHz});
+
+  double? get budgetMs =>
+      refreshHz.isFinite && refreshHz > 0 ? 1000 / refreshHz : null;
+
+  void recordFrame(
+      {required double buildMs,
+      required double rasterMs,
+      required double totalMs}) {
+    if (!buildMs.isFinite ||
+        !rasterMs.isFinite ||
+        !totalMs.isFinite ||
+        buildMs < 0 ||
+        rasterMs < 0 ||
+        totalMs < 0) return;
+    if (_total.length >= maxSamples) {
+      droppedFrameSamples++;
+      return;
+    }
+    _build.add(buildMs);
+    _raster.add(rasterMs);
+    _total.add(totalMs);
+    final budget = budgetMs;
+    if (budget != null && (buildMs > budget || rasterMs > budget))
+      overBudgetStageFrames++;
+  }
+
+  void recordMesh(double ms) {
+    if (ms.isFinite && ms >= 0 && _mesh.length < maxSamples) _mesh.add(ms);
+  }
+
+  void recordFirstInk(double ms) {
+    if (ms.isFinite && ms >= 0 && _firstInk.length < maxSamples)
+      _firstInk.add(ms);
+  }
+
+  static Map<String, Object?> _stats(List<double> samples) {
+    final sorted = List<double>.of(samples)..sort();
+    double? pct(double p) => sorted.isEmpty
+        ? null
+        : sorted[(sorted.length * p).ceil().clamp(1, sorted.length) - 1];
+    return {
+      'count': sorted.length,
+      'p50Ms': pct(.5),
+      'p95Ms': pct(.95),
+      'p99Ms': pct(.99)
+    };
+  }
+
+  Map<String, Object?> summary() => {
+        'schemaVersion': 1,
+        'durationMs': _clock.elapsedMilliseconds,
+        'reportedRefreshHz': budgetMs == null ? null : refreshHz,
+        'stageBudgetMs': budgetMs,
+        'validFrameData': _total.isNotEmpty && droppedFrameSamples == 0,
+        'frameCount': _total.length,
+        'droppedFrameSamples': droppedFrameSamples,
+        'build': _stats(_build),
+        'raster': _stats(_raster),
+        'totalSpan': _stats(_total),
+        'stageOverBudgetCount':
+            _total.isEmpty || budgetMs == null ? null : overBudgetStageFrames,
+        'stageOverBudgetPercent': _total.isEmpty || budgetMs == null
+            ? null
+            : 100.0 * overBudgetStageFrames / _total.length,
+        'acceptedInkSamples': acceptedInkSamples,
+        'liveMeshCpu': _stats(_mesh),
+        'firstInkToFrameworkPostFrame': _stats(_firstInk),
+      };
 }

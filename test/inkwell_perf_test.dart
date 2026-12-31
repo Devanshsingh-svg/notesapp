@@ -14,11 +14,16 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('Inkwell Performance Budgets', () {
-    test(
-        'Live stroke O(tail) tessellation sustains well below 8ms per sample at 120Hz',
+    test('Legacy full live mesh CPU baseline remains under synthetic budget',
         () {
       final pts = <StrokePoint>[];
       final sampleTimesMs = <double>[];
+      final incrementalTimesMs = <double>[];
+      final incremental = IncrementalLiveMesh(
+        colorHex: '#3D5AFE',
+        lineWidth: 3.0,
+        toolType: 'gel',
+      );
       final sw = Stopwatch();
 
       for (int i = 0; i < 600; i++) {
@@ -36,11 +41,18 @@ void main() {
           colorHex: '#3D5AFE',
           lineWidth: 3.0,
           toolType: 'gel',
-          appendPredictedPoint: true,
+          appendPredictedPoint: false,
         );
         sw.stop();
         expect(verts, isNotNull);
         sampleTimesMs.add(sw.elapsedMicroseconds / 1000.0);
+        sw
+          ..reset()
+          ..start();
+        incremental.update(pts);
+        sw.stop();
+        expect(incremental.tail, isNotNull);
+        incrementalTimesMs.add(sw.elapsedMicroseconds / 1000.0);
       }
 
       sampleTimesMs.sort();
@@ -52,6 +64,14 @@ void main() {
       print(
           'BENCHMARK_600PT: p50=${p50.toStringAsFixed(3)}ms p95=${p95.toStringAsFixed(3)}ms p99=${p99.toStringAsFixed(3)}ms');
 
+      incrementalTimesMs.sort();
+      final i50 = incrementalTimesMs[(incrementalTimesMs.length * .50).floor()];
+      final i95 = incrementalTimesMs[(incrementalTimesMs.length * .95).floor()];
+      final i99 = incrementalTimesMs[(incrementalTimesMs.length * .99).floor()];
+      // ignore: avoid_print
+      print(
+          'BENCHMARK_INCREMENTAL_600PT: p50=${i50.toStringAsFixed(3)}ms p95=${i95.toStringAsFixed(3)}ms p99=${i99.toStringAsFixed(3)}ms');
+      expect(i95, lessThan(8.0));
       expect(p50, lessThan(4.0));
       expect(p95, lessThan(8.0));
     });
