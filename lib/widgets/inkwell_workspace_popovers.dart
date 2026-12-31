@@ -485,7 +485,7 @@ class InkwellPenPopover extends StatelessWidget {
               dense: true,
               contentPadding: EdgeInsets.zero,
               title: Text(
-                'Live OCR Review (${digitalInkReady ? "Ready" : "Loading"})',
+                'Handwriting Review (${digitalInkReady ? "Ready" : "Loading"})',
                 style: const TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,
@@ -520,7 +520,7 @@ class InkwellPenPopover extends StatelessWidget {
                     dense: true,
                     contentPadding: EdgeInsets.zero,
                     title: const Text(
-                      'Beautify Ink',
+                      'Auto-smooth Ink',
                       style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,

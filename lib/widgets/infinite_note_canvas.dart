@@ -19,6 +19,7 @@ import '../models/notebook_models.dart';
 import '../perf/inkwell_perf_monitor.dart';
 import '../services/handwriting_ocr_service.dart';
 import '../services/live_ocr_review.dart';
+import 'handwriting_review_sheet.dart';
 
 typedef LiveOcrRecognizer = Future<OcrPageResult?> Function(
   OcrRequestToken token,
@@ -2803,105 +2804,76 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   }
 
   Future<void> _reviewLiveDraft(LiveOcrDraft draft) async {
-    if (!draft.isCurrent(widget.page)) {
-      _dismissLiveDraft(draft);
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(
-          content: Text('The source ink changed. Scan again to review it.'),
-        ),
-      );
-      return;
-    }
-    var text = draft.result.fullText;
-    var replace = false;
-    final canReplace = draft.replacementIds(widget.page).isNotEmpty;
-    final accepted = await showDialog<bool>(
+    final current = _liveOcrDrafts.value
+        .where((d) => d.isCurrent(widget.page))
+        .toList(growable: false);
+    _liveOcrDrafts.value = List.unmodifiable(current);
+    if (current.isEmpty || !mounted || _isDrawingLiveStroke) return;
+    await showModalBottomSheet<void>(
       context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          return AlertDialog(
-            title: const Text('Review handwriting'),
-            content: SizedBox(
-              width: 420,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextFormField(
-                      initialValue: text,
-                      minLines: 2,
-                      maxLines: 6,
-                      decoration: const InputDecoration(
-                        labelText: 'Recognized text',
-                      ),
-                      onChanged: (value) => setDialogState(() => text = value),
-                    ),
-                    CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Replace recognized ink'),
-                      subtitle: const Text(
-                        'Off keeps the original handwriting.',
-                      ),
-                      value: replace,
-                      onChanged: canReplace
-                          ? (value) =>
-                              setDialogState(() => replace = value ?? false)
-                          : null,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, false),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: text.trim().isEmpty
-                    ? null
-                    : () => Navigator.pop(dialogContext, true),
-                child: const Text('Apply text'),
-              ),
-            ],
-          );
-        },
+      isScrollControlled: true,
+      showDragHandle: true,
+      constraints: const BoxConstraints(maxWidth: 680),
+      builder: (_) => HandwritingReviewSheet(
+        drafts: current,
+        defaultFont: widget.activeFontFamily,
+        paperHex: widget.page.paperConfig.backgroundColorHex,
+        replacementIds: (d) => d.replacementIds(widget.page),
+        onDecision: _applyReviewDecision,
       ),
     );
+  }
+
+  void _applyReviewDecision(
+      LiveOcrDraft draft, HandwritingReviewDecision decision) {
     if (!mounted ||
-        accepted != true ||
         !widget.autoConvertToFont ||
         !_liveOcrDrafts.value.contains(draft)) return;
-    final ids = draft.replacementIds(widget.page);
-    if (!draft.isCurrent(widget.page) || (replace && ids.isEmpty)) {
+    if (decision.action == HandwritingReviewAction.keep) {
       _dismissLiveDraft(draft);
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(
-          content: Text('The source ink changed. No handwriting was removed.'),
-        ),
-      );
       return;
     }
-
-    final bounds = draft.result.strokesBounds;
-    final first = draft.snapshot.first;
-    final size = (bounds.height * 0.78).clamp(18.0, 34.0);
-    _pushUndoSnapshot();
-    if (replace) {
-      widget.page.strokes.removeWhere((stroke) => ids.contains(stroke.id));
-      _rebuildIndex();
+    final ids = draft.replacementIds(widget.page);
+    final refine = decision.action == HandwritingReviewAction.refine;
+    if (!draft.isCurrent(widget.page) ||
+        (decision.replace && ids.isEmpty) ||
+        (refine &&
+            (decision.refined.isEmpty ||
+                !decision.refined.keys.every(ids.contains)))) {
+      _dismissLiveDraft(draft);
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+        content: Text('Source ink changed. Nothing was replaced.'),
+      ));
+      return;
     }
-    widget.page.textBlocks.add(
-      TextNoteBlock(
+    if (!refine && decision.text.trim().isEmpty) return;
+    _pushUndoSnapshot();
+    if (refine) {
+      for (var i = 0; i < widget.page.strokes.length; i++) {
+        final original = widget.page.strokes[i];
+        final updated = decision.refined[original.id];
+        if (updated == null) continue;
+        widget.page.strokes[i] = updated;
+        _spatialIndex.reinsert(updated);
+        _markDirty(original.bounds.expandToInclude(updated.bounds));
+      }
+      if (hasSelection) _recomputeSelectionBounds();
+    } else {
+      if (decision.replace) {
+        widget.page.strokes.removeWhere((stroke) => ids.contains(stroke.id));
+        _rebuildIndex();
+      }
+      final bounds = draft.result.strokesBounds;
+      widget.page.textBlocks.add(TextNoteBlock(
         id: 'live_ocr_' + DateTime.now().microsecondsSinceEpoch.toString(),
-        text: text.trim(),
+        text: decision.text.trim(),
         x: bounds.left,
-        y: replace ? bounds.top : bounds.bottom + 12,
-        fontFamily: widget.activeFontFamily,
-        fontSize: size,
-        colorHex: first.colorHex,
-      ),
-    );
+        y: decision.replace ? bounds.top : bounds.bottom + 12,
+        fontFamily: decision.fontFamily,
+        fontSize: decision.fontSize,
+        colorHex: draft.snapshot.first.colorHex,
+      ));
+    }
     _overlayRevision++;
     _dismissLiveDraft(draft);
     widget.onHistoryChanged();
@@ -3394,7 +3366,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
             right: 16,
             bottom: 12,
             child: Align(
-              alignment: Alignment.bottomCenter,
+              alignment: Alignment.bottomRight,
               child: _buildLiveOcrReview(),
             ),
           ),

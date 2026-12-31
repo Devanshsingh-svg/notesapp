@@ -107,6 +107,7 @@ void main() {
     expect(note.strokes, hasLength(2));
     await tester.tap(find.text('Review'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Replace recognized ink'));
     await tester.tap(find.text('Replace recognized ink'));
     await tester.pump();
     await tester.tap(find.text('Apply text'));
@@ -145,6 +146,86 @@ void main() {
     expect(first.textBlocks, isEmpty);
     expect(second.strokes, isEmpty);
     expect(second.textBlocks, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('review queue keeps original ink and advances without reopening',
+      (tester) async {
+    final key = GlobalKey<InfiniteNoteCanvasState>();
+    final note = page('queue');
+    await tester.pumpWidget(
+        canvas(key, note, (_, strokes, __, ___) async => resultFor(strokes)));
+    await draw(tester);
+    await draw(tester);
+    expect(note.strokes, hasLength(2));
+    final originals = List<Stroke>.of(note.strokes);
+    await tester.tap(find.text('Review (2)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Original ink'), findsOneWidget);
+    expect(find.text('2 remaining'), findsOneWidget);
+    await tester.tap(find.text('Keep original'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 remaining'), findsOneWidget);
+    expect(note.strokes[0], same(originals[0]));
+    await tester.tap(find.byTooltip('Review later'));
+    await tester.pumpAndSettle();
+    expect(find.text('Review'), findsOneWidget);
+    expect(note.strokes[1], same(originals[1]));
+    expect(note.textBlocks, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('smooth ink previews first and applies one undoable edit',
+      (tester) async {
+    final key = GlobalKey<InfiniteNoteCanvasState>();
+    final note = page('smooth');
+    await tester.pumpWidget(
+        canvas(key, note, (_, strokes, __, ___) async => resultFor(strokes)));
+    final gesture = await tester.startGesture(const Offset(180, 180));
+    for (var i = 0; i < 12; i++) {
+      await gesture.moveBy(Offset(6, i.isEven ? 2 : 4));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await gesture.up();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    final original = note.strokes.single;
+    expect(original.points.length, greaterThanOrEqualTo(4));
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Smooth ink'));
+    await tester.pumpAndSettle();
+    expect(find.text('Smoothed ink'), findsOneWidget);
+    expect(note.strokes.single, same(original));
+    await tester.tap(find.text('Apply smoothing'));
+    await tester.pumpAndSettle();
+    expect(note.strokes.single.id, original.id);
+    expect(note.strokes.single, isNot(same(original)));
+    expect(note.textBlocks, isEmpty);
+    key.currentState!.undo();
+    await tester.pump();
+    expect(note.strokes.single, same(original));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('stale reviewed ink cannot be replaced after the review opens',
+      (tester) async {
+    final key = GlobalKey<InfiniteNoteCanvasState>();
+    final note = page('stale-open');
+    await tester.pumpWidget(
+        canvas(key, note, (_, strokes, __, ___) async => resultFor(strokes)));
+    await draw(tester);
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Replace recognized ink'));
+    await tester.tap(find.text('Replace recognized ink'));
+    await tester.pump();
+    final changed = note.strokes.single.cloneWithNewId(note.strokes.single.id);
+    note.strokes[0] = changed;
+    await tester.tap(find.text('Apply text'));
+    await tester.pumpAndSettle();
+    expect(note.strokes.single, same(changed));
+    expect(note.textBlocks, isEmpty);
     await tester.pumpWidget(const SizedBox());
   });
 
