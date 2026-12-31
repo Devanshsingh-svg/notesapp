@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <!-- ML Kit may need network access for the first handwriting model download. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="custom_note_app"
         android:name="${applicationName}"

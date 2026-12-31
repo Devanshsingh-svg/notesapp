@@ -31,10 +31,10 @@ class InkwellColors {
   });
 
   static const light = InkwellColors(
-    bgApp: Color(0xFFF6F3EE),
+    bgApp: Color(0xFFF2F2F7),
     bgSurface: Color(0xFFFFFFFF),
-    bgSunken: Color(0xFFEDE9E2),
-    border: Color(0xFFE2DCD2),
+    bgSunken: Color(0xFFE5E5EA),
+    border: Color(0xFFD1D1D6),
     textPrimary: Color(0xFF1F2328),
     textMuted: Color(0xFF6B7280),
     accent: Color(0xFF3D5AFE),
@@ -81,8 +81,7 @@ class InkwellColors {
   }
 
   static InkwellColors of(BuildContext context, {Color? accentOverride}) {
-    final base =
-        Theme.of(context).brightness == Brightness.dark ? dark : light;
+    final base = Theme.of(context).brightness == Brightness.dark ? dark : light;
     final primary = accentOverride ?? Theme.of(context).colorScheme.primary;
     return base.withAccent(primary);
   }
@@ -147,8 +146,12 @@ enum InkwellPaperTone {
       return const Color(0xFF333844);
     }
     if (fallback != null && fallback.isNotEmpty) {
-      final candidate = colorFromHex(fallback, fallback: const Color(0xFFD7CFC2));
-      if ((candidate.computeLuminance() - bg.computeLuminance()).abs() >= 0.08) {
+      final candidate = colorFromHex(
+        fallback,
+        fallback: const Color(0xFFD7CFC2),
+      );
+      if ((candidate.computeLuminance() - bg.computeLuminance()).abs() >=
+          0.08) {
         return candidate;
       }
     }
@@ -183,29 +186,65 @@ class InkwellCoverOption {
 /// 12 original calm covers combining warm study solids, gradients, and textures.
 const List<InkwellCoverOption> inkwellCoverPresets = [
   InkwellCoverOption(
-      label: 'Cobalt Study', hex: '#3D5AFE', pattern: NotebookCoverPattern.gradient),
+    label: 'Cobalt Study',
+    hex: '#3D5AFE',
+    pattern: NotebookCoverPattern.gradient,
+  ),
   InkwellCoverOption(
-      label: 'Sage Linen', hex: '#2F6B4F', pattern: NotebookCoverPattern.grain),
+    label: 'Sage Linen',
+    hex: '#2F6B4F',
+    pattern: NotebookCoverPattern.grain,
+  ),
   InkwellCoverOption(
-      label: 'Terracotta Clay', hex: '#D96B4C', pattern: NotebookCoverPattern.waves),
+    label: 'Terracotta Clay',
+    hex: '#D96B4C',
+    pattern: NotebookCoverPattern.waves,
+  ),
   InkwellCoverOption(
-      label: 'Ochre Amber', hex: '#D99B26', pattern: NotebookCoverPattern.dots),
+    label: 'Ochre Amber',
+    hex: '#D99B26',
+    pattern: NotebookCoverPattern.dots,
+  ),
   InkwellCoverOption(
-      label: 'Deep Ink', hex: '#252A34', pattern: NotebookCoverPattern.solid),
+    label: 'Deep Ink',
+    hex: '#252A34',
+    pattern: NotebookCoverPattern.solid,
+  ),
   InkwellCoverOption(
-      label: 'Seafoam Teal', hex: '#14A38B', pattern: NotebookCoverPattern.waves),
+    label: 'Seafoam Teal',
+    hex: '#14A38B',
+    pattern: NotebookCoverPattern.waves,
+  ),
   InkwellCoverOption(
-      label: 'Plum Dusk', hex: '#6D4AFF', pattern: NotebookCoverPattern.gradient),
+    label: 'Plum Dusk',
+    hex: '#6D4AFF',
+    pattern: NotebookCoverPattern.gradient,
+  ),
   InkwellCoverOption(
-      label: 'Rosewood', hex: '#C94A7C', pattern: NotebookCoverPattern.dots),
+    label: 'Rosewood',
+    hex: '#C94A7C',
+    pattern: NotebookCoverPattern.dots,
+  ),
   InkwellCoverOption(
-      label: 'Warm Parchment', hex: '#C6B9A4', pattern: NotebookCoverPattern.grain),
+    label: 'Warm Parchment',
+    hex: '#C6B9A4',
+    pattern: NotebookCoverPattern.grain,
+  ),
   InkwellCoverOption(
-      label: 'Slate Harbor', hex: '#475569', pattern: NotebookCoverPattern.solid),
+    label: 'Slate Harbor',
+    hex: '#475569',
+    pattern: NotebookCoverPattern.solid,
+  ),
   InkwellCoverOption(
-      label: 'Botanical Olive', hex: '#557A46', pattern: NotebookCoverPattern.waves),
+    label: 'Botanical Olive',
+    hex: '#557A46',
+    pattern: NotebookCoverPattern.waves,
+  ),
   InkwellCoverOption(
-      label: 'Midnight Iris', hex: '#312E81', pattern: NotebookCoverPattern.grain),
+    label: 'Midnight Iris',
+    hex: '#312E81',
+    pattern: NotebookCoverPattern.grain,
+  ),
 ];
 
 /// Texture flavor rendered by the stroke tessellator and live painter.

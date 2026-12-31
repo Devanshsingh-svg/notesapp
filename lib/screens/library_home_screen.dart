@@ -109,7 +109,10 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
       await _repo.setNotebookFavorite(id, !prev);
     } catch (e) {
       if (mounted) {
-        setState(() => _notebooks[idx]['is_favorite'] = prev ? 1 : 0);
+        final current = _notebooks.indexWhere((row) => row['id'] == id);
+        if (current != -1) {
+          setState(() => _notebooks[current]['is_favorite'] = prev ? 1 : 0);
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Failed to update favorite: $e')),
         );
@@ -126,7 +129,10 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
       await _repo.setNotebookTrashed(id, trashed);
     } catch (e) {
       if (mounted) {
-        setState(() => _notebooks[idx]['is_trashed'] = prevVal);
+        final current = _notebooks.indexWhere((row) => row['id'] == id);
+        if (current != -1) {
+          setState(() => _notebooks[current]['is_trashed'] = prevVal);
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Failed to update trash state: $e')),
         );
@@ -151,23 +157,35 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
     if (_searchQuery.trim().isNotEmpty) {
       final q = _searchQuery.trim().toLowerCase();
       list = list.where(
-          (n) => (n['title'] as String? ?? '').toLowerCase().contains(q));
+        (n) => (n['title'] as String? ?? '').toLowerCase().contains(q),
+      );
     }
 
     final result = list.toList();
     if (_section == _LibraryNavSection.recent || _sortMode == 'edited') {
-      result.sort((a, b) => (b['modification_date'] as String? ?? '')
-          .compareTo(a['modification_date'] as String? ?? ''));
+      result.sort(
+        (a, b) => (b['modification_date'] as String? ?? '').compareTo(
+          a['modification_date'] as String? ?? '',
+        ),
+      );
     } else if (_sortMode == 'created') {
-      result.sort((a, b) => (b['creation_date'] as String? ?? '')
-          .compareTo(a['creation_date'] as String? ?? ''));
+      result.sort(
+        (a, b) => (b['creation_date'] as String? ?? '').compareTo(
+          a['creation_date'] as String? ?? '',
+        ),
+      );
     } else if (_sortMode == 'name') {
-      result.sort((a, b) => (a['title'] as String? ?? '')
-          .toLowerCase()
-          .compareTo((b['title'] as String? ?? '').toLowerCase()));
+      result.sort(
+        (a, b) => (a['title'] as String? ?? '').toLowerCase().compareTo(
+          (b['title'] as String? ?? '').toLowerCase(),
+        ),
+      );
     } else if (_sortMode == 'manual') {
-      result.sort((a, b) => ((a['sort_order'] as num?)?.toInt() ?? 0)
-          .compareTo((b['sort_order'] as num?)?.toInt() ?? 0));
+      result.sort(
+        (a, b) => ((a['sort_order'] as num?)?.toInt() ?? 0).compareTo(
+          (b['sort_order'] as num?)?.toInt() ?? 0,
+        ),
+      );
     }
     return result;
   }
@@ -186,9 +204,9 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
         return _s.trash;
       case _LibraryNavSection.folder:
         final folder = _folders.cast<NoteFolder?>().firstWhere(
-              (f) => f?.id == _selectedFolderId,
-              orElse: () => null,
-            );
+          (f) => f?.id == _selectedFolderId,
+          orElse: () => null,
+        );
         return folder?.name ?? _s.folders;
     }
   }
@@ -226,8 +244,10 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
       context,
       PageRouteBuilder(
         transitionDuration: prefs.duration(InkwellDurations.slow),
-        reverseTransitionDuration:
-            prefs.duration(InkwellDurations.slowExit, isExit: true),
+        reverseTransitionDuration: prefs.duration(
+          InkwellDurations.slowExit,
+          isExit: true,
+        ),
         pageBuilder: (_, __, ___) => NotebookWorkspaceScreen(
           notebook: nb,
           settings: widget.settings,
@@ -240,10 +260,7 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
             curve: prefs.curve(InkwellCurves.emphasized),
             reverseCurve: prefs.curve(InkwellCurves.accelerate),
           );
-          return FadeTransition(
-            opacity: curved,
-            child: child,
-          );
+          return FadeTransition(opacity: curved, child: child);
         },
       ),
     );
@@ -267,9 +284,14 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
       await _repo.setNotebookTrashed(id, false);
       await _refreshLibrary();
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Restored "${row['title']}"')),
-      );
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 2),
+            content: Text('Restored "${row['title']}"'),
+          ),
+        );
       return;
     }
 
@@ -281,6 +303,7 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
 
     final loaded = await _repo.loadNotebook(id);
     if (loaded == null || !mounted) return;
+    ScaffoldMessenger.of(context).clearSnackBars();
     await _pushWorkspace(loaded);
   }
 
@@ -315,9 +338,8 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
     if (entered == null) return false;
     if (entered != expected) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Incorrect passcode')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Incorrect passcode')));
       }
       return false;
     }
@@ -337,12 +359,14 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
     final now = DateTime.now();
     final nb = Notebook(
       id: 'nb_${now.microsecondsSinceEpoch}',
-      title: title ??
+      title:
+          title ??
           'Quick Note ${now.hour}:${now.minute.toString().padLeft(2, '0')}',
       creationDate: now,
       modificationDate: now,
-      folderId:
-          _section == _LibraryNavSection.folder ? _selectedFolderId : null,
+      folderId: _section == _LibraryNavSection.folder
+          ? _selectedFolderId
+          : null,
       coverColorHex: coverColor ?? widget.settings.accentColorHex,
       coverPattern: coverPattern.name,
       pageSize: pageSize,
@@ -460,13 +484,15 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                                                 '${preset.label} (${preset.pattern.label})',
                                             child: GestureDetector(
                                               onTap: () => setDialog(
-                                                  () => chosenCover = preset),
+                                                () => chosenCover = preset,
+                                              ),
                                               child: Container(
                                                 width: 44,
                                                 height: 54,
                                                 decoration: BoxDecoration(
-                                                  color:
-                                                      colorFromHex(preset.hex),
+                                                  color: colorFromHex(
+                                                    preset.hex,
+                                                  ),
                                                   borderRadius:
                                                       BorderRadius.circular(8),
                                                   border: Border.all(
@@ -484,16 +510,14 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                                                               .waves
                                                       ? Icons.waves_rounded
                                                       : preset.pattern ==
-                                                              NotebookCoverPattern
-                                                                  .dots
-                                                          ? Icons.blur_on_rounded
-                                                          : preset.pattern ==
-                                                                  NotebookCoverPattern
-                                                                      .grain
-                                                              ? Icons
-                                                                  .grain_rounded
-                                                              : Icons
-                                                                  .book_outlined,
+                                                            NotebookCoverPattern
+                                                                .dots
+                                                      ? Icons.blur_on_rounded
+                                                      : preset.pattern ==
+                                                            NotebookCoverPattern
+                                                                .grain
+                                                      ? Icons.grain_rounded
+                                                      : Icons.book_outlined,
                                                   size: 16,
                                                   color: Colors.white
                                                       .withValues(alpha: 0.9),
@@ -556,8 +580,7 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                             contentPadding: EdgeInsets.zero,
                             title: const Text('Landscape Orientation'),
                             value: isLandscape,
-                            onChanged: (v) =>
-                                setDialog(() => isLandscape = v),
+                            onChanged: (v) => setDialog(() => isLandscape = v),
                           ),
                         ],
                       ),
@@ -592,7 +615,9 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
 
     if (created == true) {
       await _createQuickNote(
-        title: ctrl.text.trim().isEmpty ? 'Untitled Notebook' : ctrl.text.trim(),
+        title: ctrl.text.trim().isEmpty
+            ? 'Untitled Notebook'
+            : ctrl.text.trim(),
         style: style,
         bgHex: bgHex,
         coverColor: chosenCover.hex,
@@ -616,8 +641,10 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
         if (!Platform.isAndroid) return;
         final now = DateTime.now();
         final nbId = 'nb_${now.microsecondsSinceEpoch}';
-        final images =
-            await NativeMediaService.instance.renderPdfToImages(filePath, nbId);
+        final images = await NativeMediaService.instance.renderPdfToImages(
+          filePath,
+          nbId,
+        );
         if (images.isEmpty) return;
         final name = filePath.split(Platform.pathSeparator).last;
         final nb = Notebook(
@@ -625,8 +652,9 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
           title: name.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), ''),
           creationDate: now,
           modificationDate: now,
-          folderId:
-              _section == _LibraryNavSection.folder ? _selectedFolderId : null,
+          folderId: _section == _LibraryNavSection.folder
+              ? _selectedFolderId
+              : null,
           coverColorHex: '#3D5AFE',
           coverPattern: 'solid',
           pages: [
@@ -648,21 +676,21 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
         if (!mounted) return;
         await _pushWorkspace(nb);
       } else {
-        final imported =
-            await CnotePackageService.instance.importFromFile(File(filePath));
+        final imported = await CnotePackageService.instance.importFromFile(
+          File(filePath),
+        );
         await _repo.saveNotebook(imported);
         await NotebookSearchService.instance.indexNotebook(imported);
         await _refreshLibrary();
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Imported "${imported.title}"')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Imported "${imported.title}"')));
       }
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Import error: $e')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Import error: $e')));
     }
   }
 
@@ -688,9 +716,8 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Image import error: $e')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Image import error: $e')));
     }
   }
 
@@ -699,7 +726,9 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
     final name = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(assignNotebookIds == null ? 'New Folder' : 'Group in Folder'),
+        title: Text(
+          assignNotebookIds == null ? 'New Folder' : 'Group in Folder',
+        ),
         content: TextField(
           controller: ctrl,
           autofocus: true,
@@ -750,11 +779,13 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
         ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel')),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
           FilledButton(
-              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-              child: const Text('Save')),
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('Save'),
+          ),
         ],
       ),
     );
@@ -782,8 +813,10 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
               ),
               for (final f in _folders)
                 ListTile(
-                  leading: Icon(Icons.folder_rounded,
-                      color: colorFromHex(f.colorHex)),
+                  leading: Icon(
+                    Icons.folder_rounded,
+                    color: colorFromHex(f.colorHex),
+                  ),
                   title: Text(f.name),
                   onTap: () => Navigator.pop(ctx, f.id),
                 ),
@@ -833,11 +866,13 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
           ),
           actions: [
             TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancel')),
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
             FilledButton(
-                onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-                child: const Text('Rename')),
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('Rename'),
+            ),
           ],
         ),
       );
@@ -900,16 +935,18 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
     } else if (action == 'trash') {
       await _optimisticTrashToggle(id, true);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          duration: const Duration(seconds: 6),
-          content: const Text('Moved notebook to Trash'),
-          action: SnackBarAction(
-            label: 'UNDO',
-            onPressed: () => _optimisticTrashToggle(id, false),
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 3),
+            content: const Text('Moved notebook to Trash'),
+            action: SnackBarAction(
+              label: 'UNDO',
+              onPressed: () => _optimisticTrashToggle(id, false),
+            ),
           ),
-        ),
-      );
+        );
     } else if (action == 'restore') {
       await _optimisticTrashToggle(id, false);
     } else if (action == 'delete') {
@@ -966,12 +1003,15 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                   ),
                 ),
                 const SizedBox(height: 16),
-                Text('APPEARANCE',
-                    style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.8,
-                        color: tokens.textMuted)),
+                Text(
+                  'APPEARANCE',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.8,
+                    color: tokens.textMuted,
+                  ),
+                ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Dark Mode'),
@@ -1011,16 +1051,21 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                   ],
                 ),
                 const SizedBox(height: 18),
-                Text('WRITING & STYLUS',
-                    style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.8,
-                        color: tokens.textMuted)),
+                Text(
+                  'WRITING & STYLUS',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.8,
+                    color: tokens.textMuted,
+                  ),
+                ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Pencil Only Drawing'),
-                  subtitle: const Text('Ignore finger ink; use touch to scroll & zoom'),
+                  subtitle: const Text(
+                    'Ignore finger ink; use touch to scroll & zoom',
+                  ),
                   value: local.pencilOnlyMode,
                   onChanged: (v) {
                     setSheet(() => local.pencilOnlyMode = v);
@@ -1066,12 +1111,15 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                   ),
                 ),
                 const SizedBox(height: 14),
-                Text('PAGES & SOUNDS',
-                    style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.8,
-                        color: tokens.textMuted)),
+                Text(
+                  'PAGES & SOUNDS',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.8,
+                    color: tokens.textMuted,
+                  ),
+                ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Horizontal Page Flipping'),
@@ -1105,12 +1153,15 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                   },
                 ),
                 const SizedBox(height: 18),
-                Text('STORAGE & ABOUT',
-                    style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.8,
-                        color: tokens.textMuted)),
+                Text(
+                  'STORAGE & ABOUT',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.8,
+                    color: tokens.textMuted,
+                  ),
+                ),
                 const SizedBox(height: 8),
                 Container(
                   padding: const EdgeInsets.all(14),
@@ -1174,7 +1225,8 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                 height: 44,
                 child: Padding(
                   padding: EdgeInsets.symmetric(
-                      horizontal: _sidebarCollapsed ? 0 : 12),
+                    horizontal: _sidebarCollapsed ? 0 : 12,
+                  ),
                   child: Row(
                     mainAxisAlignment: _sidebarCollapsed
                         ? MainAxisAlignment.center
@@ -1196,8 +1248,9 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 14,
-                              fontWeight:
-                                  selected ? FontWeight.w600 : FontWeight.w500,
+                              fontWeight: selected
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
                               color: selected
                                   ? tokens.accent
                                   : tokens.textPrimary,
@@ -1223,327 +1276,362 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
           border: Border(right: BorderSide(color: tokens.border)),
         ),
         child: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // Brand + Collapse button
-            Padding(
-              padding: EdgeInsets.fromLTRB(
-                  _sidebarCollapsed ? 8 : 16, 14, 8, 10),
-              child: Row(
-                children: [
-                  Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      color: tokens.accentSoft,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Icon(Icons.draw_rounded,
-                        size: 20, color: tokens.accent),
-                  ),
-                  if (!_sidebarCollapsed) ...[
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Inkwell',
-                        style: TextStyle(
-                          fontFamily: 'PlayfairDisplay',
-                          fontWeight: FontWeight.w600,
-                          fontSize: 20,
-                          color: tokens.textPrimary,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Brand + Collapse button
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  _sidebarCollapsed ? 8 : 16,
+                  14,
+                  8,
+                  10,
+                ),
+                child: Row(
+                  children: [
+                    if (!_sidebarCollapsed)
+                      Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: tokens.accentSoft,
+                          borderRadius: BorderRadius.circular(10),
                         ),
+                        child: Icon(
+                          Icons.draw_rounded,
+                          size: 20,
+                          color: tokens.accent,
+                        ),
+                      ),
+                    if (!_sidebarCollapsed) ...[
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Inkwell',
+                          style: TextStyle(
+                            fontFamily: 'PlayfairDisplay',
+                            fontWeight: FontWeight.w600,
+                            fontSize: 20,
+                            color: tokens.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                    IconButton(
+                      tooltip: _sidebarCollapsed
+                          ? 'Expand sidebar'
+                          : 'Collapse sidebar',
+                      onPressed: () => setState(
+                        () => _sidebarCollapsed = !_sidebarCollapsed,
+                      ),
+                      icon: Icon(
+                        _sidebarCollapsed
+                            ? Icons.chevron_right_rounded
+                            : Icons.chevron_left_rounded,
+                        size: 20,
+                        color: tokens.textMuted,
                       ),
                     ),
                   ],
-                  IconButton(
-                    tooltip: _sidebarCollapsed
-                        ? 'Expand sidebar'
-                        : 'Collapse sidebar',
-                    onPressed: () =>
-                        setState(() => _sidebarCollapsed = !_sidebarCollapsed),
-                    icon: Icon(
-                      _sidebarCollapsed
-                          ? Icons.chevron_right_rounded
-                          : Icons.chevron_left_rounded,
-                      size: 20,
-                      color: tokens.textMuted,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (!_sidebarCollapsed) ...[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-                child: TextField(
-                  controller: _searchCtrl,
-                  onChanged: (v) => setState(() => _searchQuery = v),
-                  style: const TextStyle(fontSize: 13.5),
-                  decoration: InputDecoration(
-                    hintText: 'Search notebooks…',
-                    prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                    filled: true,
-                    fillColor: tokens.bgSunken,
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide(color: tokens.border),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide(color: tokens.border),
-                    ),
-                  ),
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: tokens.bgSunken,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: tokens.border),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.auto_fix_high_rounded,
-                          size: 13, color: tokens.textMuted),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          'Handwriting OCR active inside notes',
-                          overflow: TextOverflow.ellipsis,
-                          style:
-                              TextStyle(fontSize: 11, color: tokens.textMuted),
-                        ),
+              if (!_sidebarCollapsed) ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                  child: TextField(
+                    controller: _searchCtrl,
+                    onChanged: (v) => setState(() => _searchQuery = v),
+                    style: const TextStyle(fontSize: 13.5),
+                    decoration: InputDecoration(
+                      hintText: 'Search notebooks…',
+                      prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                      filled: true,
+                      fillColor: tokens.bgSunken,
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: tokens.border),
                       ),
-                    ],
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: tokens.border),
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ],
-            navItem(
-              icon: Icons.library_books_outlined,
-              label: 'All Notes',
-              selected: _section == _LibraryNavSection.allNotes,
-              onTap: () =>
-                  setState(() => _section = _LibraryNavSection.allNotes),
-            ),
-            navItem(
-              icon: Icons.schedule_rounded,
-              label: 'Recent',
-              selected: _section == _LibraryNavSection.recent,
-              onTap: () => setState(() => _section = _LibraryNavSection.recent),
-            ),
-            navItem(
-              icon: Icons.star_outline_rounded,
-              label: 'Favorites',
-              selected: _section == _LibraryNavSection.favorites,
-              onTap: () =>
-                  setState(() => _section = _LibraryNavSection.favorites),
-            ),
-            navItem(
-              icon: Icons.style_outlined,
-              label: 'Study Decks',
-              selected: _section == _LibraryNavSection.studyDecks,
-              onTap: () =>
-                  setState(() => _section = _LibraryNavSection.studyDecks),
-            ),
-            navItem(
-              icon: Icons.delete_outline_rounded,
-              label: _s.trash,
-              selected: _section == _LibraryNavSection.trash,
-              onTap: () => setState(() => _section = _LibraryNavSection.trash),
-            ),
-            if (!_sidebarCollapsed) ...[
-              const SizedBox(height: 10),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: InkWell(
-                  onTap: () =>
-                      setState(() => _foldersExpanded = !_foldersExpanded),
-                  child: Row(
-                    children: [
-                      Text(
-                        'FOLDERS',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.7,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.bgSunken,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: tokens.border),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.auto_fix_high_rounded,
+                          size: 13,
                           color: tokens.textMuted,
                         ),
-                      ),
-                      const Spacer(),
-                      Icon(
-                        _foldersExpanded
-                            ? Icons.expand_less_rounded
-                            : Icons.expand_more_rounded,
-                        size: 16,
-                        color: tokens.textMuted,
-                      ),
-                    ],
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'On-device OCR ready',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: tokens.textMuted,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
+              ],
+              navItem(
+                icon: Icons.library_books_outlined,
+                label: 'All Notes',
+                selected: _section == _LibraryNavSection.allNotes,
+                onTap: () =>
+                    setState(() => _section = _LibraryNavSection.allNotes),
               ),
-              const SizedBox(height: 4),
-            ],
-            Expanded(
-              child: _foldersExpanded
-                  ? ListView(
-                      padding: EdgeInsets.zero,
+              navItem(
+                icon: Icons.schedule_rounded,
+                label: 'Recent',
+                selected: _section == _LibraryNavSection.recent,
+                onTap: () =>
+                    setState(() => _section = _LibraryNavSection.recent),
+              ),
+              navItem(
+                icon: Icons.star_outline_rounded,
+                label: 'Favorites',
+                selected: _section == _LibraryNavSection.favorites,
+                onTap: () =>
+                    setState(() => _section = _LibraryNavSection.favorites),
+              ),
+              navItem(
+                icon: Icons.style_outlined,
+                label: 'Study Decks',
+                selected: _section == _LibraryNavSection.studyDecks,
+                onTap: () =>
+                    setState(() => _section = _LibraryNavSection.studyDecks),
+              ),
+              navItem(
+                icon: Icons.delete_outline_rounded,
+                label: _s.trash,
+                selected: _section == _LibraryNavSection.trash,
+                onTap: () =>
+                    setState(() => _section = _LibraryNavSection.trash),
+              ),
+              if (!_sidebarCollapsed) ...[
+                const SizedBox(height: 10),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: InkWell(
+                    onTap: () =>
+                        setState(() => _foldersExpanded = !_foldersExpanded),
+                    child: Row(
                       children: [
-                        for (final f in _folders)
-                          DragTarget<String>(
-                            onWillAcceptWithDetails: (_) => true,
-                            onAcceptWithDetails: (d) async {
-                              await _repo.moveNotebookToFolder(d.data, f.id);
-                              await _refreshLibrary();
-                            },
-                            builder: (ctx, cand, _) {
-                              final sel =
-                                  _section == _LibraryNavSection.folder &&
-                                      _selectedFolderId == f.id;
-                              final dropHighlight = cand.isNotEmpty;
-                              return Container(
-                                margin: const EdgeInsets.symmetric(
-                                    horizontal: 10, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: dropHighlight
-                                      ? tokens.accentSoft
-                                      : (sel
-                                          ? tokens.accentSoft
-                                          : Colors.transparent),
-                                  borderRadius: BorderRadius.circular(10),
-                                  border: dropHighlight
-                                      ? Border.all(color: tokens.accent)
-                                      : null,
-                                ),
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(10),
-                                  onTap: () => setState(() {
-                                    _section = _LibraryNavSection.folder;
-                                    _selectedFolderId = f.id;
-                                  }),
-                                  onLongPress: _sidebarCollapsed
-                                      ? null
-                                      : () => _renameFolderDialog(f),
-                                  child: SizedBox(
-                                    height: 42,
-                                    child: Padding(
-                                      padding: EdgeInsets.symmetric(
-                                          horizontal:
-                                              _sidebarCollapsed ? 0 : 12),
-                                      child: Row(
-                                        mainAxisAlignment: _sidebarCollapsed
-                                            ? MainAxisAlignment.center
-                                            : MainAxisAlignment.start,
-                                        children: [
-                                          Icon(Icons.folder_rounded,
+                        Text(
+                          'FOLDERS',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.7,
+                            color: tokens.textMuted,
+                          ),
+                        ),
+                        const Spacer(),
+                        Icon(
+                          _foldersExpanded
+                              ? Icons.expand_less_rounded
+                              : Icons.expand_more_rounded,
+                          size: 16,
+                          color: tokens.textMuted,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 4),
+              ],
+              Expanded(
+                child: _foldersExpanded
+                    ? ListView(
+                        padding: EdgeInsets.zero,
+                        children: [
+                          for (final f in _folders)
+                            DragTarget<String>(
+                              onWillAcceptWithDetails: (_) => true,
+                              onAcceptWithDetails: (d) async {
+                                await _repo.moveNotebookToFolder(d.data, f.id);
+                                await _refreshLibrary();
+                              },
+                              builder: (ctx, cand, _) {
+                                final sel =
+                                    _section == _LibraryNavSection.folder &&
+                                    _selectedFolderId == f.id;
+                                final dropHighlight = cand.isNotEmpty;
+                                return Container(
+                                  margin: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: dropHighlight
+                                        ? tokens.accentSoft
+                                        : (sel
+                                              ? tokens.accentSoft
+                                              : Colors.transparent),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: dropHighlight
+                                        ? Border.all(color: tokens.accent)
+                                        : null,
+                                  ),
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(10),
+                                    onTap: () => setState(() {
+                                      _section = _LibraryNavSection.folder;
+                                      _selectedFolderId = f.id;
+                                    }),
+                                    onLongPress: _sidebarCollapsed
+                                        ? null
+                                        : () => _renameFolderDialog(f),
+                                    child: SizedBox(
+                                      height: 42,
+                                      child: Padding(
+                                        padding: EdgeInsets.symmetric(
+                                          horizontal: _sidebarCollapsed
+                                              ? 0
+                                              : 12,
+                                        ),
+                                        child: Row(
+                                          mainAxisAlignment: _sidebarCollapsed
+                                              ? MainAxisAlignment.center
+                                              : MainAxisAlignment.start,
+                                          children: [
+                                            Icon(
+                                              Icons.folder_rounded,
                                               size: 18,
-                                              color: colorFromHex(f.colorHex)),
-                                          if (!_sidebarCollapsed) ...[
-                                            const SizedBox(width: 10),
-                                            Expanded(
-                                              child: Text(
-                                                f.name,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  fontSize: 13.5,
-                                                  fontWeight: sel
-                                                      ? FontWeight.w600
-                                                      : FontWeight.w400,
-                                                  color: tokens.textPrimary,
+                                              color: colorFromHex(f.colorHex),
+                                            ),
+                                            if (!_sidebarCollapsed) ...[
+                                              const SizedBox(width: 10),
+                                              Expanded(
+                                                child: Text(
+                                                  f.name,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 13.5,
+                                                    fontWeight: sel
+                                                        ? FontWeight.w600
+                                                        : FontWeight.w400,
+                                                    color: tokens.textPrimary,
+                                                  ),
                                                 ),
                                               ),
-                                            ),
-                                            IconButton(
-                                              tooltip: 'Rename folder',
-                                              iconSize: 15,
-                                              padding: EdgeInsets.zero,
-                                              constraints:
-                                                  const BoxConstraints(
+                                              IconButton(
+                                                tooltip: 'Rename folder',
+                                                iconSize: 15,
+                                                padding: EdgeInsets.zero,
+                                                constraints:
+                                                    const BoxConstraints(
                                                       minWidth: 28,
-                                                      minHeight: 28),
-                                              onPressed: () =>
-                                                  _renameFolderDialog(f),
-                                              icon: Icon(Icons.edit_outlined,
-                                                  color: tokens.textMuted),
-                                            ),
+                                                      minHeight: 28,
+                                                    ),
+                                                onPressed: () =>
+                                                    _renameFolderDialog(f),
+                                                icon: Icon(
+                                                  Icons.edit_outlined,
+                                                  color: tokens.textMuted,
+                                                ),
+                                              ),
+                                            ],
                                           ],
-                                        ],
+                                        ),
                                       ),
                                     ),
                                   ),
+                                );
+                              },
+                            ),
+                          if (!_sidebarCollapsed)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                              child: TextButton.icon(
+                                onPressed: () => _createFolderDialog(),
+                                style: TextButton.styleFrom(
+                                  alignment: Alignment.centerLeft,
+                                  minimumSize: const Size.fromHeight(40),
                                 ),
-                              );
-                            },
-                          ),
-                        if (!_sidebarCollapsed)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-                            child: TextButton.icon(
-                              onPressed: () => _createFolderDialog(),
-                              style: TextButton.styleFrom(
-                                alignment: Alignment.centerLeft,
-                                minimumSize: const Size.fromHeight(40),
+                                icon: const Icon(Icons.add_rounded, size: 18),
+                                label: const Text('New folder'),
                               ),
-                              icon: const Icon(Icons.add_rounded, size: 18),
-                              label: const Text('New folder'),
+                            ),
+                        ],
+                      )
+                    : const SizedBox.shrink(),
+              ),
+              if (!_sidebarCollapsed)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'Storage',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: tokens.textMuted,
                             ),
                           ),
-                      ],
-                    )
-                  : const SizedBox.shrink(),
-            ),
-            if (!_sidebarCollapsed)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text('Storage',
+                          Text(
+                            '$usedMb MB local',
                             style: TextStyle(
-                                fontSize: 11.5, color: tokens.textMuted)),
-                        Text('$usedMb MB local',
-                            style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                                color: tokens.textPrimary)),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(999),
-                      child: LinearProgressIndicator(
-                        value: usedRatio,
-                        minHeight: 6,
-                        backgroundColor: tokens.bgSunken,
-                        valueColor: AlwaysStoppedAnimation(tokens.accent),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.textPrimary,
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 6),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(999),
+                        child: LinearProgressIndicator(
+                          value: usedRatio,
+                          minHeight: 6,
+                          backgroundColor: tokens.bgSunken,
+                          valueColor: AlwaysStoppedAnimation(tokens.accent),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
+              Divider(height: 1, color: tokens.border),
+              navItem(
+                icon: Icons.settings_outlined,
+                label: _s.settings,
+                selected: false,
+                onTap: _openSettingsSheet,
               ),
-            Divider(height: 1, color: tokens.border),
-            navItem(
-              icon: Icons.settings_outlined,
-              label: _s.settings,
-              selected: false,
-              onTap: _openSettingsSheet,
-            ),
-            const SizedBox(height: 6),
-          ],
+              const SizedBox(height: 6),
+            ],
+          ),
         ),
-      ),
       ),
     );
   }
@@ -1590,23 +1678,25 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
               child: const Text('Cancel'),
             ),
           ] else if (_section != _LibraryNavSection.studyDecks) ...[
-            SegmentedButton<bool>(
-              showSelectedIcon: false,
-              segments: const [
-                ButtonSegment(
-                  value: true,
-                  icon: Icon(Icons.grid_view_rounded, size: 18),
-                  tooltip: 'Grid view',
-                ),
-                ButtonSegment(
-                  value: false,
-                  icon: Icon(Icons.view_list_rounded, size: 18),
-                  tooltip: 'List view',
-                ),
-              ],
-              selected: {_isGridView},
-              onSelectionChanged: (v) => setState(() => _isGridView = v.first),
-            ),
+            if (!isCompactPhone)
+              SegmentedButton<bool>(
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(
+                    value: true,
+                    icon: Icon(Icons.grid_view_rounded, size: 18),
+                    tooltip: 'Grid view',
+                  ),
+                  ButtonSegment(
+                    value: false,
+                    icon: Icon(Icons.view_list_rounded, size: 18),
+                    tooltip: 'List view',
+                  ),
+                ],
+                selected: {_isGridView},
+                onSelectionChanged: (v) =>
+                    setState(() => _isGridView = v.first),
+              ),
             const SizedBox(width: 10),
             PopupMenuButton<String>(
               tooltip: 'Sort notebooks',
@@ -1629,15 +1719,16 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(Icons.sort_rounded, size: 16, color: tokens.textMuted),
-                    const SizedBox(width: 6),
-                    Text(
-                      _sortMode[0].toUpperCase() + _sortMode.substring(1),
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                        color: tokens.textPrimary,
+                    if (!isCompactPhone) const SizedBox(width: 6),
+                    if (!isCompactPhone)
+                      Text(
+                        _sortMode[0].toUpperCase() + _sortMode.substring(1),
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          color: tokens.textPrimary,
+                        ),
                       ),
-                    ),
                   ],
                 ),
               ),
@@ -1664,26 +1755,11 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                 }
               },
               itemBuilder: (_) => const [
-                PopupMenuItem(
-                  value: 'notebook',
-                  child: Text('New notebook…'),
-                ),
-                PopupMenuItem(
-                  value: 'quick',
-                  child: Text('Quick note'),
-                ),
-                PopupMenuItem(
-                  value: 'pdf',
-                  child: Text('Import PDF / .cnote'),
-                ),
-                PopupMenuItem(
-                  value: 'image',
-                  child: Text('Import image'),
-                ),
-                PopupMenuItem(
-                  value: 'folder',
-                  child: Text('New folder'),
-                ),
+                PopupMenuItem(value: 'notebook', child: Text('New notebook…')),
+                PopupMenuItem(value: 'quick', child: Text('Quick note')),
+                PopupMenuItem(value: 'pdf', child: Text('Import PDF / .cnote')),
+                PopupMenuItem(value: 'image', child: Text('Import image')),
+                PopupMenuItem(value: 'folder', child: Text('New folder')),
               ],
               child: Container(
                 height: 44,
@@ -1706,8 +1782,11 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                       ),
                     ),
                     SizedBox(width: 4),
-                    Icon(Icons.arrow_drop_down_rounded,
-                        color: Colors.white, size: 18),
+                    Icon(
+                      Icons.arrow_drop_down_rounded,
+                      color: Colors.white,
+                      size: 18,
+                    ),
                   ],
                 ),
               ),
@@ -1768,8 +1847,9 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
         final title = deck['title'] as String? ?? 'Deck';
         final count = (deck['card_count'] as num?)?.toInt() ?? 0;
         final due = (deck['due_count'] as num?)?.toInt() ?? 0;
-        final masteredRatio =
-            count > 0 ? ((count - due) / count).clamp(0.0, 1.0) : 0.0;
+        final masteredRatio = count > 0
+            ? ((count - due) / count).clamp(0.0, 1.0)
+            : 0.0;
 
         return Container(
           padding: const EdgeInsets.all(18),
@@ -1824,7 +1904,9 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                         Text(
                           '$count cards · $due due today',
                           style: TextStyle(
-                              fontSize: 12.5, color: tokens.textMuted),
+                            fontSize: 12.5,
+                            color: tokens.textMuted,
+                          ),
                         ),
                       ],
                     ),
@@ -1856,7 +1938,8 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                   backgroundColor: tokens.accent,
                   minimumSize: const Size.fromHeight(42),
                   shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12)),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                 ),
                 icon: const Icon(Icons.play_arrow_rounded, size: 18),
                 label: Text(due > 0 ? 'Study Now ($due)' : 'Review All'),
@@ -1964,8 +2047,10 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text('Tap any notebook to restore it',
-                    style: TextStyle(fontSize: 12.5, color: tokens.textMuted)),
+                Text(
+                  'Tap any notebook to restore it',
+                  style: TextStyle(fontSize: 12.5, color: tokens.textMuted),
+                ),
                 TextButton.icon(
                   onPressed: () async {
                     for (final n in items) {
@@ -1973,9 +2058,14 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                     }
                     await _refreshLibrary();
                   },
-                  icon: Icon(Icons.delete_forever_outlined, color: tokens.danger),
-                  label: Text('Empty Trash',
-                      style: TextStyle(color: tokens.danger)),
+                  icon: Icon(
+                    Icons.delete_forever_outlined,
+                    color: tokens.danger,
+                  ),
+                  label: Text(
+                    'Empty Trash',
+                    style: TextStyle(color: tokens.danger),
+                  ),
                 ),
               ],
             ),
@@ -1999,8 +2089,11 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                         (row['passcode'] as String?)?.isNotEmpty == true;
                     final isFav = (row['is_favorite'] as int? ?? 0) == 1;
                     final coverColor = colorFromHex(
-                        row['cover_color_hex'] as String? ?? '#3D5AFE');
-                    final pattern = _parsePattern(row['cover_pattern'] as String?);
+                      row['cover_color_hex'] as String? ?? '#3D5AFE',
+                    );
+                    final pattern = _parsePattern(
+                      row['cover_pattern'] as String?,
+                    );
                     final isTrashed = _section == _LibraryNavSection.trash;
 
                     final card = InkwellStaggerEntrance(
@@ -2036,7 +2129,8 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                       onWillAcceptWithDetails: (d) => d.data != id,
                       onAcceptWithDetails: (d) async {
                         await _createFolderDialog(
-                            assignNotebookIds: [d.data, id]);
+                          assignNotebookIds: [d.data, id],
+                        );
                       },
                       builder: (ctx, cand, _) {
                         return AnimatedScale(
@@ -2078,10 +2172,13 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                     final title = row['title'] as String? ?? 'Untitled';
                     final isFav = (row['is_favorite'] as int? ?? 0) == 1;
                     final coverColor = colorFromHex(
-                        row['cover_color_hex'] as String? ?? '#3D5AFE');
+                      row['cover_color_hex'] as String? ?? '#3D5AFE',
+                    );
                     return ListTile(
                       contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 4),
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
                       leading: Container(
                         width: 42,
                         height: 54,
@@ -2099,31 +2196,61 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                         ),
                       ),
                       subtitle: Text(_relativeMeta(row)),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            onPressed: () async {
-                              await _repo.setNotebookFavorite(id, !isFav);
-                              await _refreshLibrary();
-                            },
-                            icon: Icon(
-                              isFav
-                                  ? Icons.star_rounded
-                                  : Icons.star_border_rounded,
-                              color: isFav
-                                  ? const Color(0xFFF5B83D)
-                                  : tokens.textMuted,
+                      trailing: _section == _LibraryNavSection.trash
+                          ? Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  tooltip: 'Restore notebook',
+                                  onPressed: () =>
+                                      _handleCardAction(id, 'restore'),
+                                  icon: Icon(
+                                    Icons.restore_from_trash_rounded,
+                                    color: tokens.accent,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Delete forever',
+                                  onPressed: () =>
+                                      _handleCardAction(id, 'delete'),
+                                  icon: Icon(
+                                    Icons.delete_forever_rounded,
+                                    color: tokens.danger,
+                                  ),
+                                ),
+                              ],
+                            )
+                          : Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  tooltip: isFav
+                                      ? 'Remove favorite'
+                                      : 'Add favorite',
+                                  onPressed: () async {
+                                    await _repo.setNotebookFavorite(id, !isFav);
+                                    await _refreshLibrary();
+                                  },
+                                  icon: Icon(
+                                    isFav
+                                        ? Icons.star_rounded
+                                        : Icons.star_border_rounded,
+                                    color: isFav
+                                        ? const Color(0xFFF5B83D)
+                                        : tokens.textMuted,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Move to Trash',
+                                  onPressed: () =>
+                                      _handleCardAction(id, 'trash'),
+                                  icon: Icon(
+                                    Icons.delete_outline_rounded,
+                                    color: tokens.textMuted,
+                                  ),
+                                ),
+                              ],
                             ),
-                          ),
-                          IconButton(
-                            onPressed: () =>
-                                _handleCardAction(id, 'trash'),
-                            icon: Icon(Icons.delete_outline_rounded,
-                                color: tokens.textMuted),
-                          ),
-                        ],
-                      ),
                       onTap: () => _openNotebookRow(row),
                     );
                   },
@@ -2166,8 +2293,10 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
           ),
           bottomSheet: _multiSelectMode && _selectedNotebookIds.isNotEmpty
               ? Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 12,
+                  ),
                   decoration: BoxDecoration(
                     color: tokens.bgSurface,
                     border: Border(top: BorderSide(color: tokens.border)),
@@ -2189,9 +2318,12 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                         const Spacer(),
                         OutlinedButton.icon(
                           onPressed: () => _moveToFolderDialog(
-                              _selectedNotebookIds.toList()),
-                          icon: const Icon(Icons.drive_file_move_outlined,
-                              size: 18),
+                            _selectedNotebookIds.toList(),
+                          ),
+                          icon: const Icon(
+                            Icons.drive_file_move_outlined,
+                            size: 18,
+                          ),
                           label: const Text('Move'),
                         ),
                         const SizedBox(width: 8),
@@ -2206,7 +2338,8 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                         const SizedBox(width: 8),
                         FilledButton.icon(
                           style: FilledButton.styleFrom(
-                              backgroundColor: tokens.danger),
+                            backgroundColor: tokens.danger,
+                          ),
                           onPressed: () async {
                             for (final id in _selectedNotebookIds) {
                               await _repo.setNotebookTrashed(id, true);

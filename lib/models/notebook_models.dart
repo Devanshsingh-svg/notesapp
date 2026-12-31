@@ -114,6 +114,7 @@ class Stroke {
   final String toolType;
   final double timestamp;
   final int? audioOffsetMs;
+  final String? audioRecordingId;
   final double opacity;
   final bool isFilled;
   late final Rect bounds;
@@ -127,6 +128,7 @@ class Stroke {
     required this.toolType,
     required this.timestamp,
     this.audioOffsetMs,
+    this.audioRecordingId,
     this.opacity = 1.0,
     this.isFilled = false,
   }) {
@@ -169,6 +171,7 @@ class Stroke {
         toolType: toolType,
         timestamp: timestamp,
         audioOffsetMs: audioOffsetMs,
+        audioRecordingId: audioRecordingId,
         opacity: opacity,
         isFilled: isFilled,
       );
@@ -190,6 +193,7 @@ class Stroke {
         toolType: toolType,
         timestamp: timestamp,
         audioOffsetMs: audioOffsetMs,
+        audioRecordingId: audioRecordingId,
         opacity: opacity,
         isFilled: isFilled,
       );
@@ -202,6 +206,7 @@ class Stroke {
         'toolType': toolType,
         'timestamp': timestamp,
         if (audioOffsetMs != null) 'audioOffsetMs': audioOffsetMs,
+        if (audioRecordingId != null) 'audioRecordingId': audioRecordingId,
         'opacity': opacity,
         'isFilled': isFilled,
       };
@@ -216,6 +221,7 @@ class Stroke {
         toolType: json['toolType'] as String? ?? 'pen',
         timestamp: (json['timestamp'] as num?)?.toDouble() ?? 0.0,
         audioOffsetMs: (json['audioOffsetMs'] as num?)?.toInt(),
+        audioRecordingId: json['audioRecordingId'] as String?,
         opacity: (json['opacity'] as num?)?.toDouble() ?? 1.0,
         isFilled: json['isFilled'] as bool? ?? false,
       );

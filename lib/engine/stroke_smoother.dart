@@ -6,6 +6,7 @@ class StrokeSmoother {
     List<StrokePoint> points, {
     double targetSegmentLength = 3.0,
     double stabilizer = 0.0,
+    bool deduplicate = true,
   }) {
     if (points.length < 3) return points;
 
@@ -13,7 +14,10 @@ class StrokeSmoother {
     for (int i = 1; i < points.length; i++) {
       final prev = cleaned.last;
       final curr = points[i];
-      if (math.sqrt((curr.x - prev.x) * (curr.x - prev.x) + (curr.y - prev.y) * (curr.y - prev.y)) > 0.25) {
+      if (!deduplicate ||
+          math.sqrt((curr.x - prev.x) * (curr.x - prev.x) +
+                  (curr.y - prev.y) * (curr.y - prev.y)) >
+              0.25) {
         cleaned.add(curr);
       }
     }
@@ -63,9 +67,12 @@ class StrokeSmoother {
       final p2 = control[i + 2];
       final p3 = control[i + 3];
 
-      final d01 = math.sqrt((p1.x - p0.x) * (p1.x - p0.x) + (p1.y - p0.y) * (p1.y - p0.y));
-      final d12 = math.sqrt((p2.x - p1.x) * (p2.x - p1.x) + (p2.y - p1.y) * (p2.y - p1.y));
-      final d23 = math.sqrt((p3.x - p2.x) * (p3.x - p2.x) + (p3.y - p2.y) * (p3.y - p2.y));
+      final d01 = math
+          .sqrt((p1.x - p0.x) * (p1.x - p0.x) + (p1.y - p0.y) * (p1.y - p0.y));
+      final d12 = math
+          .sqrt((p2.x - p1.x) * (p2.x - p1.x) + (p2.y - p1.y) * (p2.y - p1.y));
+      final d23 = math
+          .sqrt((p3.x - p2.x) * (p3.x - p2.x) + (p3.y - p2.y) * (p3.y - p2.y));
 
       final steps = (d12 / targetSegmentLength).ceil().clamp(1, 16);
       if (steps == 1) {
@@ -87,14 +94,20 @@ class StrokeSmoother {
         final u = step / steps;
         final t = t1 + u * (t2 - t1);
 
-        final a1x = ((t1 - t) / (t1 - t0)) * p0.x + ((t - t0) / (t1 - t0)) * p1.x;
-        final a1y = ((t1 - t) / (t1 - t0)) * p0.y + ((t - t0) / (t1 - t0)) * p1.y;
+        final a1x =
+            ((t1 - t) / (t1 - t0)) * p0.x + ((t - t0) / (t1 - t0)) * p1.x;
+        final a1y =
+            ((t1 - t) / (t1 - t0)) * p0.y + ((t - t0) / (t1 - t0)) * p1.y;
 
-        final a2x = ((t2 - t) / (t2 - t1)) * p1.x + ((t - t1) / (t2 - t1)) * p2.x;
-        final a2y = ((t2 - t) / (t2 - t1)) * p1.y + ((t - t1) / (t2 - t1)) * p2.y;
+        final a2x =
+            ((t2 - t) / (t2 - t1)) * p1.x + ((t - t1) / (t2 - t1)) * p2.x;
+        final a2y =
+            ((t2 - t) / (t2 - t1)) * p1.y + ((t - t1) / (t2 - t1)) * p2.y;
 
-        final a3x = ((t3 - t) / (t3 - t2)) * p2.x + ((t - t2) / (t3 - t2)) * p3.x;
-        final a3y = ((t3 - t) / (t3 - t2)) * p2.y + ((t - t2) / (t3 - t2)) * p3.y;
+        final a3x =
+            ((t3 - t) / (t3 - t2)) * p2.x + ((t - t2) / (t3 - t2)) * p3.x;
+        final a3y =
+            ((t3 - t) / (t3 - t2)) * p2.y + ((t - t2) / (t3 - t2)) * p3.y;
 
         final b1x = ((t2 - t) / (t2 - t0)) * a1x + ((t - t0) / (t2 - t0)) * a2x;
         final b1y = ((t2 - t) / (t2 - t0)) * a1y + ((t - t0) / (t2 - t0)) * a2y;
@@ -119,7 +132,8 @@ class StrokeSmoother {
     return smoothed;
   }
 
-  static StrokePoint _reflect(StrokePoint point, {required StrokePoint across}) {
+  static StrokePoint _reflect(StrokePoint point,
+      {required StrokePoint across}) {
     return StrokePoint(
       x: 2.0 * across.x - point.x,
       y: 2.0 * across.y - point.y,
@@ -201,9 +215,7 @@ class StrokeSmoother {
       final progress = i / math.max(n - 1, 1);
       final edgeTaper = progress < 0.12
           ? 0.58 + (progress / 0.12) * 0.42
-          : (progress > 0.88
-              ? 0.58 + ((1.0 - progress) / 0.12) * 0.42
-              : 1.0);
+          : (progress > 0.88 ? 0.58 + ((1.0 - progress) / 0.12) * 0.42 : 1.0);
 
       double dirFactor = 1.0;
       if (i > 0 && i < n - 1) {
@@ -244,6 +256,7 @@ class StrokeSmoother {
       toolType: stroke.toolType,
       timestamp: stroke.timestamp,
       audioOffsetMs: stroke.audioOffsetMs,
+      audioRecordingId: stroke.audioRecordingId,
       opacity: stroke.opacity,
       isFilled: stroke.isFilled,
     );

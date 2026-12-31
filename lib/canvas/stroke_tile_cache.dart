@@ -34,8 +34,7 @@ class TileKey {
           zoomBucket == other.zoomBucket;
 
   @override
-  int get hashCode =>
-      Object.hash(pageId, tileX, tileY, zoomBucket);
+  int get hashCode => Object.hash(pageId, tileX, tileY, zoomBucket);
 
   @override
   String toString() =>
@@ -94,9 +93,14 @@ class StrokeTileCache {
   final Future<ui.Image> Function(TileKey key) rasterize;
 
   final Map<TileKey, _TileEntry> _tiles = {};
+  final Map<TileKey, Object> _inFlight = {};
   int _bytesUsed = 0;
   int _accessSeq = 0;
   int _revisionCounter = 0;
+  int _rasterizeRequestCount = 0;
+
+  /// Requests started, including requests invalidated before completion.
+  int get rasterizeRequestCount => _rasterizeRequestCount;
 
   /// Current resident tile texture bytes.
   int get bytesUsed => _bytesUsed;
@@ -108,10 +112,11 @@ class StrokeTileCache {
   int get rasterizeCount => _revisionCounter;
 
   /// Convert a world-space point to tile coords.
-  static int tileCoord(double world) => (world ~/ kTileSize);
+  static int tileCoord(double world) => (world / kTileSize).floor();
 
   /// Convert a world-space rect to the inclusive range of tile coords it spans.
-  void tileRangeForRect(ui.Rect rect, {
+  void tileRangeForRect(
+    ui.Rect rect, {
     required void Function(int tileX, int tileY) onTile,
   }) {
     final x0 = tileCoord(rect.left);
@@ -132,25 +137,27 @@ class StrokeTileCache {
     final y0 = tileCoord(worldRect.top);
     final x1 = tileCoord(worldRect.right);
     final y1 = tileCoord(worldRect.bottom);
+    bool overlaps(TileKey key) =>
+        key.pageId == pageId &&
+        key.tileX >= x0 &&
+        key.tileX <= x1 &&
+        key.tileY >= y0 &&
+        key.tileY <= y1;
     for (final entry in _tiles.values) {
-      if (entry.key.pageId == pageId &&
-          entry.key.tileX >= x0 &&
-          entry.key.tileX <= x1 &&
-          entry.key.tileY >= y0 &&
-          entry.key.tileY <= y1) {
-        entry.dirty = true;
-      }
+      if (overlaps(entry.key)) entry.dirty = true;
     }
+    _inFlight.removeWhere((key, _) => overlaps(key));
   }
 
   /// Mark every tile intersecting [worldRect] on [pageId] at [zoomBucket]
   /// dirty.
   void markDirtyAtZoom(String pageId, ui.Rect worldRect, int zoomBucket) {
     tileRangeForRect(worldRect, onTile: (tx, ty) {
-      final key = TileKey(
-          pageId: pageId, tileX: tx, tileY: ty, zoomBucket: zoomBucket);
+      final key =
+          TileKey(pageId: pageId, tileX: tx, tileY: ty, zoomBucket: zoomBucket);
       final entry = _tiles[key];
       if (entry != null) entry.dirty = true;
+      _inFlight.remove(key);
     });
   }
 
@@ -160,7 +167,7 @@ class StrokeTileCache {
   ///
   /// [revision] is set to this tile's current revision token; callers can
   /// compare it later to detect invalidation.
-  Future<ui.Image> getTile(TileKey key, {int? revision}) async {
+  Future<ui.Image?> getTile(TileKey key, {int? revision}) async {
     _accessSeq++;
     final entry = _tiles[key];
     if (entry != null && !entry.dirty) {
@@ -169,11 +176,20 @@ class StrokeTileCache {
       return entry.image;
     }
 
-    final image = await rasterize(key);
-    final bytes = _imageBytes(image);
-    _replaceOrInsert(key, image, bytes);
-    revision ??= _tiles[key]!.revision;
-    return _tiles[key]!.image;
+    final request = Object();
+    _inFlight[key] = request;
+    try {
+      _rasterizeRequestCount++;
+      final image = await rasterize(key);
+      if (!identical(_inFlight[key], request)) {
+        image.dispose();
+        return null;
+      }
+      _replaceOrInsert(key, image, _imageBytes(image));
+      return _tiles[key]?.image;
+    } finally {
+      if (identical(_inFlight[key], request)) _inFlight.remove(key);
+    }
   }
 
   /// Returns true if a tile entry (clean or dirty) exists for [key].
@@ -233,6 +249,7 @@ class StrokeTileCache {
 
   /// Drop a single tile from the cache and release its GPU texture.
   void disposeTile(TileKey key) {
+    _inFlight.remove(key);
     final entry = _tiles.remove(key);
     if (entry != null) {
       _bytesUsed -= entry.bytes;
@@ -244,6 +261,7 @@ class StrokeTileCache {
 
   /// Drop every tile belonging to [pageId] and release their textures.
   void disposePage(String pageId) {
+    _inFlight.removeWhere((key, _) => key.pageId == pageId);
     final keys = _tiles.keys.where((k) => k.pageId == pageId).toList();
     for (final key in keys) {
       disposeTile(key);
@@ -252,6 +270,7 @@ class StrokeTileCache {
 
   /// Drop every tile and release all GPU textures.
   void disposeAll() {
+    _inFlight.clear();
     for (final entry in _tiles.values) {
       entry.dispose();
     }

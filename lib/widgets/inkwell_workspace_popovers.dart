@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -79,7 +80,8 @@ class _SampleWavePainter extends CustomPainter {
     for (int i = 0; i <= 32; i++) {
       final t = i / 32.0;
       final x = 16 + t * (size.width - 32);
-      final y = size.height * 0.5 + math.sin(t * math.pi * 2.4) * (size.height * 0.24);
+      final y = size.height * 0.5 +
+          math.sin(t * math.pi * 2.4) * (size.height * 0.24);
       final press = 0.5 + 0.5 * math.sin(t * math.pi);
       pts.add(StrokePoint(x: x, y: y, pressure: press, timestamp: t));
     }
@@ -94,7 +96,11 @@ class _SampleWavePainter extends CustomPainter {
     );
     final vertices = StrokeTessellator.tessellateSingle(demo);
     if (vertices != null) {
-      canvas.drawVertices(vertices, BlendMode.srcOver, Paint()..isAntiAlias = true);
+      canvas.drawVertices(
+        vertices,
+        BlendMode.srcOver,
+        Paint()..isAntiAlias = true,
+      );
     }
   }
 
@@ -129,7 +135,10 @@ Future<String?> showInkwellColorPickerDialog(
                 GestureDetector(
                   onPanUpdate: (d) {
                     final dx = (d.localPosition.dx / 260).clamp(0.0, 1.0);
-                    final dy = (1.0 - (d.localPosition.dy / 160)).clamp(0.0, 1.0);
+                    final dy = (1.0 - (d.localPosition.dy / 160)).clamp(
+                      0.0,
+                      1.0,
+                    );
                     setDlg(() {
                       hsv = hsv.withSaturation(dx).withValue(dy);
                       hexCtrl.text = hexFromColor(hsv.toColor());
@@ -137,7 +146,10 @@ Future<String?> showInkwellColorPickerDialog(
                   },
                   onTapDown: (d) {
                     final dx = (d.localPosition.dx / 260).clamp(0.0, 1.0);
-                    final dy = (1.0 - (d.localPosition.dy / 160)).clamp(0.0, 1.0);
+                    final dy = (1.0 - (d.localPosition.dy / 160)).clamp(
+                      0.0,
+                      1.0,
+                    );
                     setDlg(() {
                       hsv = hsv.withSaturation(dx).withValue(dy);
                       hexCtrl.text = hexFromColor(hsv.toColor());
@@ -314,7 +326,8 @@ class InkwellPenPopover extends StatelessWidget {
                 ),
                 const SizedBox(width: 6),
                 IconButton(
-                  tooltip: isFav ? 'Remove from favorites' : 'Save as favorite pen',
+                  tooltip:
+                      isFav ? 'Remove from favorites' : 'Save as favorite pen',
                   visualDensity: VisualDensity.compact,
                   onPressed: onToggleFavoritePen,
                   icon: Icon(
@@ -328,7 +341,11 @@ class InkwellPenPopover extends StatelessWidget {
                   tooltip: 'Close',
                   visualDensity: VisualDensity.compact,
                   onPressed: onClose,
-                  icon: Icon(Icons.close_rounded, size: 18, color: tokens.textMuted),
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 18,
+                    color: tokens.textMuted,
+                  ),
                 ),
               ],
             ),
@@ -358,7 +375,10 @@ class InkwellPenPopover extends StatelessWidget {
                   borderRadius: BorderRadius.circular(10),
                   onTap: () => onSelectPreset(item),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
                     decoration: BoxDecoration(
                       color: sel ? tokens.accentSoft : tokens.bgApp,
                       borderRadius: BorderRadius.circular(10),
@@ -426,13 +446,15 @@ class InkwellPenPopover extends StatelessWidget {
                 for (final p in inkwellInkPresets)
                   _colorDot(
                     color: p.color,
-                    selected: activeColorHex.toUpperCase() == p.hex.toUpperCase(),
+                    selected:
+                        activeColorHex.toUpperCase() == p.hex.toUpperCase(),
                     ringColor: tokens.accent,
                     onTap: () => onSelectColor(p.hex),
                   ),
                 for (final hex in recentColors)
                   if (!inkwellInkPresets.any(
-                      (p) => p.hex.toUpperCase() == hex.toUpperCase()))
+                    (p) => p.hex.toUpperCase() == hex.toUpperCase(),
+                  ))
                     _colorDot(
                       color: colorFromHex(hex),
                       selected:
@@ -461,8 +483,11 @@ class InkwellPenPopover extends StatelessWidget {
               dense: true,
               contentPadding: EdgeInsets.zero,
               title: Text(
-                'Auto-Convert Handwriting to Font (${digitalInkReady ? "Ready" : "Loading"})',
-                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                'Auto handwriting (${digitalInkReady ? "Ready" : "Loading"})',
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
               value: autoConvertToFont,
               onChanged: onAutoConvertChanged,
@@ -493,8 +518,11 @@ class InkwellPenPopover extends StatelessWidget {
                     dense: true,
                     contentPadding: EdgeInsets.zero,
                     title: const Text(
-                      'Beautify Ink',
-                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                      'Auto-smooth Ink',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                     value: beautifyHandwriting,
                     onChanged: onBeautifyChanged,
@@ -502,7 +530,10 @@ class InkwellPenPopover extends StatelessWidget {
                 ),
                 OutlinedButton(
                   onPressed: onBeautifyPage,
-                  child: const Text('Beautify Page', style: TextStyle(fontSize: 11.5)),
+                  child: const Text(
+                    'Beautify Page',
+                    style: TextStyle(fontSize: 11.5),
+                  ),
                 ),
               ],
             ),
@@ -537,7 +568,12 @@ class InkwellPenPopover extends StatelessWidget {
               trackHeight: 3,
               thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
             ),
-            child: Slider(value: value, min: min, max: max, onChanged: onChanged),
+            child: Slider(
+              value: value,
+              min: min,
+              max: max,
+              onChanged: onChanged,
+            ),
           ),
         ),
         SizedBox(
@@ -629,7 +665,11 @@ class InkwellHighlighterPopover extends StatelessWidget {
                 IconButton(
                   visualDensity: VisualDensity.compact,
                   onPressed: onClose,
-                  icon: Icon(Icons.close_rounded, size: 18, color: tokens.textMuted),
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 18,
+                    color: tokens.textMuted,
+                  ),
                 ),
               ],
             ),
@@ -645,8 +685,10 @@ class InkwellHighlighterPopover extends StatelessWidget {
             const SizedBox(height: 10),
             Row(
               children: [
-                Text('Width: ${(lineWidth * 3.2).round()} px',
-                    style: TextStyle(fontSize: 12, color: tokens.textMuted)),
+                Text(
+                  'Width: ${(lineWidth * 3.2).round()} px',
+                  style: TextStyle(fontSize: 12, color: tokens.textMuted),
+                ),
                 Expanded(
                   child: Slider(
                     value: lineWidth.clamp(2.5, 11.0),
@@ -674,8 +716,10 @@ class InkwellHighlighterPopover extends StatelessWidget {
             SwitchListTile.adaptive(
               dense: true,
               contentPadding: EdgeInsets.zero,
-              title: const Text('Straight line while holding',
-                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
+              title: const Text(
+                'Straight line while holding',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+              ),
               value: straightLineHold,
               onChanged: onStraightLineChanged,
             ),
@@ -741,7 +785,11 @@ class InkwellEraserPopover extends StatelessWidget {
                 IconButton(
                   visualDensity: VisualDensity.compact,
                   onPressed: onClose,
-                  icon: Icon(Icons.close_rounded, size: 18, color: tokens.textMuted),
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 18,
+                    color: tokens.textMuted,
+                  ),
                 ),
               ],
             ),
@@ -770,8 +818,10 @@ class InkwellEraserPopover extends StatelessWidget {
             const SizedBox(height: 10),
             Row(
               children: [
-                Text('Size: ${eraserSize.round()} px',
-                    style: TextStyle(fontSize: 12, color: tokens.textMuted)),
+                Text(
+                  'Size: ${eraserSize.round()} px',
+                  style: TextStyle(fontSize: 12, color: tokens.textMuted),
+                ),
                 Expanded(
                   child: Slider(
                     value: eraserSize.clamp(8.0, 48.0),
@@ -785,8 +835,10 @@ class InkwellEraserPopover extends StatelessWidget {
             SwitchListTile.adaptive(
               dense: true,
               contentPadding: EdgeInsets.zero,
-              title: const Text('Erase only with pencil',
-                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
+              title: const Text(
+                'Erase only with pencil',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+              ),
               value: eraserPencilOnly,
               onChanged: onPencilOnlyChanged,
             ),
@@ -803,14 +855,17 @@ class InkwellEraserPopover extends StatelessWidget {
                   builder: (ctx) => AlertDialog(
                     title: const Text('Clear current page?'),
                     content: const Text(
-                        'All strokes, text boxes, and stickers on this page will be removed (can be undone with Undo).'),
+                      'All strokes, text boxes, and stickers on this page will be removed (can be undone with Undo).',
+                    ),
                     actions: [
                       TextButton(
-                          onPressed: () => Navigator.pop(ctx, false),
-                          child: const Text('Cancel')),
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('Cancel'),
+                      ),
                       FilledButton(
                         style: FilledButton.styleFrom(
-                            backgroundColor: tokens.danger),
+                          backgroundColor: tokens.danger,
+                        ),
                         onPressed: () => Navigator.pop(ctx, true),
                         child: const Text('Clear Page'),
                       ),
@@ -877,7 +932,11 @@ class InkwellShapePopover extends StatelessWidget {
                 IconButton(
                   visualDensity: VisualDensity.compact,
                   onPressed: onClose,
-                  icon: Icon(Icons.close_rounded, size: 18, color: tokens.textMuted),
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 18,
+                    color: tokens.textMuted,
+                  ),
                 ),
               ],
             ),
@@ -899,16 +958,20 @@ class InkwellShapePopover extends StatelessWidget {
             SwitchListTile.adaptive(
               dense: true,
               contentPadding: EdgeInsets.zero,
-              title: const Text('Fill closed shapes',
-                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
+              title: const Text(
+                'Fill closed shapes',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+              ),
               value: filled,
               onChanged: onFilledChanged,
             ),
             SwitchListTile.adaptive(
               dense: true,
               contentPadding: EdgeInsets.zero,
-              title: const Text('Snap freehand to shape on hold',
-                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
+              title: const Text(
+                'Snap freehand to shape on hold',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+              ),
               value: snapFreehand,
               onChanged: onSnapFreehandChanged,
             ),
@@ -967,9 +1030,11 @@ Future<void> showInkwellExportSheet({
                 const SizedBox(height: 12),
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
-                  title: Text(allPages
-                      ? 'All Pages (${notebook.pages.length})'
-                      : 'Current Page (${activePageIndex + 1})'),
+                  title: Text(
+                    allPages
+                        ? 'All Pages (${notebook.pages.length})'
+                        : 'Current Page (${activePageIndex + 1})',
+                  ),
                   value: allPages,
                   onChanged: (v) => setSheet(() => allPages = v),
                 ),
@@ -1042,8 +1107,7 @@ Future<void> _performExport({
   }
 
   final tempDir = await getTemporaryDirectory();
-  final safeName =
-      notebook.title.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_');
+  final safeName = notebook.title.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_');
 
   if (format == 'json') {
     final jsonFile = File(p.join(tempDir.path, '$safeName.inkwell.json'));
@@ -1054,20 +1118,19 @@ Future<void> _performExport({
     return;
   }
 
-  final pagesToRender = allPages
-      ? notebook.pages
-      : [notebook.pages[activePageIndex]];
+  final pagesToRender =
+      allPages ? notebook.pages : [notebook.pages[activePageIndex]];
   final pngPaths = <String>[];
 
   for (int i = 0; i < pagesToRender.length; i++) {
     final pngBytes = await _renderExportPagePng(
       pagesToRender[i],
+      pageSize: notebook.pageSize,
+      isLandscape: notebook.isLandscape,
       includeBackground: includeBackground,
     );
     if (pngBytes == null) continue;
-    final pngFile = File(
-      p.join(tempDir.path, '${safeName}_page_${i + 1}.png'),
-    );
+    final pngFile = File(p.join(tempDir.path, '${safeName}_page_${i + 1}.png'));
     await pngFile.writeAsBytes(pngBytes, flush: true);
     pngPaths.add(pngFile.path);
   }
@@ -1085,36 +1148,125 @@ Future<void> _performExport({
   }
 
   final pdfOut = p.join(tempDir.path, '$safeName.pdf');
-  final pdfPath =
-      await NativeMediaService.instance.imagesToPdf(pngPaths, pdfOut);
+  final pdfPath = await NativeMediaService.instance.imagesToPdf(
+    pngPaths,
+    pdfOut,
+  );
   await Share.shareXFiles([XFile(pdfPath)], text: '${notebook.title}.pdf');
+}
+
+Size _exportDimensionsForPage(String pageSize, bool isLandscape) {
+  final base = switch (pageSize.toLowerCase()) {
+    'letter' => const Size(1275, 1650),
+    'legal' => const Size(1275, 2100),
+    'a5' => const Size(874, 1240),
+    _ => const Size(1240, 1754), // A4 @ ~150 dpi
+  };
+  return isLandscape ? Size(base.height, base.width) : base;
 }
 
 Future<List<int>?> _renderExportPagePng(
   NotePage page, {
+  String pageSize = 'A4',
+  bool isLandscape = false,
   required bool includeBackground,
 }) async {
-  const double width = 1240;
-  const double height = 1754;
+  final exportSize = _exportDimensionsForPage(pageSize, isLandscape);
+  final double width = exportSize.width;
+  final double height = exportSize.height;
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
 
   final bg = includeBackground
-      ? colorFromHex(page.paperConfig.backgroundColorHex, fallback: Colors.white)
+      ? colorFromHex(
+          page.paperConfig.backgroundColorHex,
+          fallback: Colors.white,
+        )
       : Colors.white;
-  canvas.drawRect(const Rect.fromLTWH(0, 0, width, height), Paint()..color = bg);
+  canvas.drawRect(Rect.fromLTWH(0, 0, width, height), Paint()..color = bg);
 
   canvas.save();
-  const double worldScale = width / 840.0;
+  final double worldScale = width / (isLandscape ? 1120.0 : 840.0);
+  final double worldWidth = width / worldScale;
+  final double worldHeight = height / worldScale;
   canvas.scale(worldScale, worldScale);
 
-  if (includeBackground) {
+  if (includeBackground &&
+      page.backgroundImagePath != null &&
+      page.backgroundImagePath!.isNotEmpty) {
+    try {
+      final bgFile = File(page.backgroundImagePath!);
+      if (await bgFile.exists()) {
+        final bgBytes = await bgFile.readAsBytes();
+        final completer = Completer<ui.Image>();
+        ui.decodeImageFromList(bgBytes, completer.complete);
+        final bgImg = await completer.future;
+        try {
+          canvas.drawImageRect(
+            bgImg,
+            Rect.fromLTWH(
+              0,
+              0,
+              bgImg.width.toDouble(),
+              bgImg.height.toDouble(),
+            ),
+            Rect.fromLTWH(0, 0, worldWidth, worldHeight),
+            Paint()..filterQuality = FilterQuality.medium,
+          );
+        } finally {
+          bgImg.dispose();
+        }
+      }
+    } catch (e) {
+      debugPrint('Export background image load failed: $e');
+    }
+  } else if (includeBackground) {
     drawPaperPattern(
       canvas,
-      const Rect.fromLTWH(0, 0, 840, height / worldScale),
+      Rect.fromLTWH(0, 0, worldWidth, worldHeight),
       page.paperConfig,
       zoom: 1.0,
     );
+  }
+
+  for (final item in page.images) {
+    try {
+      final imgFile = File(item.filePath);
+      if (!await imgFile.exists()) continue;
+      final imgBytes = await imgFile.readAsBytes();
+      final completer = Completer<ui.Image>();
+      ui.decodeImageFromList(imgBytes, completer.complete);
+      final decoded = await completer.future;
+      try {
+        final dst = Rect.fromLTWH(item.x, item.y, item.width, item.height);
+        canvas.save();
+        if (item.rotationRad != 0.0) {
+          final c = dst.center;
+          canvas.translate(c.dx, c.dy);
+          canvas.rotate(item.rotationRad);
+          canvas.translate(-c.dx, -c.dy);
+        }
+        final paint = Paint()
+          ..filterQuality = FilterQuality.medium
+          ..color = Color.fromRGBO(255, 255, 255, item.opacity.clamp(0.0, 1.0));
+        canvas.drawImageRect(
+          decoded,
+          Rect.fromLTWH(
+            0,
+            0,
+            decoded.width.toDouble(),
+            decoded.height.toDouble(),
+          ),
+          dst,
+          paint,
+        );
+        canvas.restore();
+      } finally {
+        decoded.dispose();
+      }
+    } catch (e) {
+      debugPrint('Export canvas image load failed: $e');
+    }
   }
 
   for (final stroke in page.strokes) {
@@ -1122,10 +1274,7 @@ Future<List<int>?> _renderExportPagePng(
       final path = StrokeTessellator.buildFilledPath(stroke);
       if (path != null) {
         final col = StrokeTessellator.parseStrokeColor(stroke);
-        canvas.drawPath(
-          path,
-          Paint()..color = col.withValues(alpha: 0.28),
-        );
+        canvas.drawPath(path, Paint()..color = col.withValues(alpha: 0.28));
         canvas.drawPath(
           path,
           Paint()
@@ -1138,7 +1287,11 @@ Future<List<int>?> _renderExportPagePng(
     }
     final vertices = StrokeTessellator.tessellateSingle(stroke);
     if (vertices != null) {
-      canvas.drawVertices(vertices, BlendMode.srcOver, Paint()..isAntiAlias = true);
+      canvas.drawVertices(
+        vertices,
+        BlendMode.srcOver,
+        Paint()..isAntiAlias = true,
+      );
     }
   }
 
@@ -1157,18 +1310,54 @@ Future<List<int>?> _renderExportPagePng(
     tp.paint(canvas, Offset(block.x, block.y));
   }
 
+  for (final note in page.stickyNotes) {
+    final rect = Rect.fromLTWH(note.x, note.y, note.width, note.height);
+    final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(10));
+    final noteColor = colorFromHex(
+      note.colorHex,
+      fallback: const Color(0xFFFEF08A),
+    );
+    canvas.drawRRect(rrect, Paint()..color = noteColor);
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..color = const Color(0x33000000)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2,
+    );
+    final tp = TextPainter(
+      text: TextSpan(
+        text: note.text,
+        style: const TextStyle(
+          fontSize: 13,
+          color: Color(0xFF1F2937),
+          height: 1.3,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 8,
+      ellipsis: '…',
+    )..layout(maxWidth: (note.width - 18).clamp(40.0, 600.0));
+    tp.paint(canvas, Offset(note.x + 9, note.y + 9));
+  }
+
   for (final st in page.stickers) {
     final tp = TextPainter(
-      text: TextSpan(text: st.content, style: TextStyle(fontSize: st.size)),
+      text: TextSpan(
+        text: st.content,
+        style: TextStyle(fontSize: st.size),
+      ),
       textDirection: TextDirection.ltr,
     )..layout();
     tp.paint(canvas, Offset(st.x, st.y));
   }
 
   canvas.restore();
-  final img = await recorder.endRecording().toImage(width.round(), height.round());
+  final img = await recorder.endRecording().toImage(
+        width.round(),
+        height.round(),
+      );
   final bd = await img.toByteData(format: ui.ImageByteFormat.png);
   img.dispose();
   return bd?.buffer.asUint8List();
 }
-

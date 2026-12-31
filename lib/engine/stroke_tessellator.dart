@@ -23,7 +23,11 @@ class StrokeTessellator {
     final preset = PenPresetConfig.byId(lowerTool);
     final baseOpacity = isHighlighter
         ? (stroke.opacity < 0.99 ? stroke.opacity * 0.42 : 0.35)
-        : (stroke.opacity * (lowerTool.contains('highlighter') ? 0.35 : (preset.id == lowerTool ? preset.opacity : 1.0))).clamp(0.05, 1.0);
+        : (stroke.opacity *
+                (lowerTool.contains('highlighter')
+                    ? 0.35
+                    : (preset.id == lowerTool ? preset.opacity : 1.0)))
+            .clamp(0.05, 1.0);
     return _parseHexColor(stroke.colorHex, alphaOverride: baseOpacity);
   }
 
@@ -73,13 +77,17 @@ class StrokeTessellator {
 
   static Vertices? tessellateSingle(Stroke stroke) {
     if (stroke.isFilled) return null;
+    if (stroke.points.isEmpty) return null;
+    final prepared = StrokeSmoother.smooth(stroke.points,
+        targetSegmentLength: 4.5, deduplicate: false);
     final raw = _tessellateRaw(
-      stroke.points,
+      prepared,
       colorHex: stroke.colorHex,
       lineWidth: stroke.lineWidth,
       toolType: stroke.toolType,
       opacity: stroke.opacity,
       fastLive: false,
+      range: _RibbonRange(0, prepared.length - 1, 0, true, true),
     );
     if (raw == null || raw.positions.isEmpty) return null;
 
@@ -91,7 +99,8 @@ class StrokeTessellator {
   }
 
   /// Zero-Stroke-allocation live-stroke tessellator with optional 1-point
-  /// lookahead prediction and O(tail) light smoothing for 120Hz responsiveness.
+  /// lookahead prediction. This legacy benchmark path still rebuilds its
+  /// full mesh. The editor uses [IncrementalLiveMesh] instead.
   static Vertices? tessellateLiveBuffer(
     List<StrokePoint> rawPoints, {
     required String colorHex,
@@ -145,6 +154,7 @@ class StrokeTessellator {
     required String toolType,
     required double opacity,
     required bool fastLive,
+    _RibbonRange? range,
   }) {
     final lowerTool = toolType.toLowerCase();
     final isHighlighter = lowerTool.contains('highlighter');
@@ -157,8 +167,10 @@ class StrokeTessellator {
     final smoothingWeight = isKnownPreset ? preset.smoothing : 0.35;
 
     final List<StrokePoint> points;
-    if (fastLive && inputPoints.length > 36) {
-      // Smooth only the live trailing segment to keep pointermove O(1).
+    if (range != null) {
+      points = inputPoints;
+    } else if (fastLive && inputPoints.length > 36) {
+      // Smooth only the trailing segment; whole-mesh reconstruction is still O(n).
       final split = inputPoints.length - 28;
       final prefix = inputPoints.sublist(0, split);
       final tail = StrokeSmoother.smooth(
@@ -171,7 +183,8 @@ class StrokeTessellator {
       points = StrokeSmoother.smooth(
         inputPoints,
         targetSegmentLength: fastLive ? 4.5 : 3.0,
-        stabilizer: fastLive ? 0.0 : (isHighlighter ? 0.45 : smoothingWeight * 0.5),
+        stabilizer:
+            fastLive ? 0.0 : (isHighlighter ? 0.45 : smoothingWeight * 0.5),
       );
     }
     if (points.isEmpty) return null;
@@ -231,7 +244,7 @@ class StrokeTessellator {
     );
     final argb0 = _shadedColor(baseColor, tilt0).toARGB32();
 
-    if (!isFlatHighlighter) {
+    if (!isFlatHighlighter && (range?.head ?? true)) {
       const capSteps = 5;
       final baseStartAngle = math.atan2(n0.dy, n0.dx);
       for (int k = 0; k <= capSteps; k++) {
@@ -247,7 +260,7 @@ class StrokeTessellator {
     }
 
     final nPts = points.length;
-    for (int i = 0; i < nPts; i++) {
+    for (int i = range?.first ?? 0; i <= (range?.last ?? nPts - 1); i++) {
       Offset normal;
       double miterScale = 1.0;
 
@@ -303,19 +316,31 @@ class StrokeTessellator {
       // Compute head/tail taper if preset specifies taper.
       final progress = i / math.max(nPts - 1, 1);
       double taperFactor = 1.0;
-      if (taperStrength > 0.05 && !isHighlighter && nPts > 6) {
+      if (range != null && taperStrength > 0.05 && !isHighlighter) {
+        // Fixed-length taper, independent of total stroke length. A frozen
+        // section never changes its width when new samples arrive.
+        final absolute = range.offset + i;
+        final fromEnd = range.last - i;
+        if (absolute < 8) {
+          taperFactor = 1.0 - taperStrength * 0.52 * (1.0 - absolute / 8);
+        }
+        if (range.tail && fromEnd < 8) {
+          taperFactor = math.min(
+              taperFactor, 1.0 - taperStrength * 0.62 * (1.0 - fromEnd / 8));
+        }
+      } else if (range == null &&
+          taperStrength > 0.05 &&
+          !isHighlighter &&
+          nPts > 6) {
         if (progress < 0.1) {
-          taperFactor =
-              1.0 - taperStrength * 0.55 * (1.0 - (progress / 0.1));
+          taperFactor = 1.0 - taperStrength * 0.55 * (1.0 - (progress / 0.1));
         } else if (progress > 0.88) {
-          taperFactor =
-              1.0 - taperStrength * 0.62 * ((progress - 0.88) / 0.12);
+          taperFactor = 1.0 - taperStrength * 0.62 * ((progress - 0.88) / 0.12);
         }
       }
 
-      final tilt = supportsTilt
-          ? _normalizedTilt(points[i].altitude) * tiltScale
-          : 0.0;
+      final tilt =
+          supportsTilt ? _normalizedTilt(points[i].altitude) * tiltScale : 0.0;
       final alignment = _azimuthAlignment(normal, points[i].azimuth);
       final r = _effectiveRadius(
             base: baseRadius,
@@ -327,9 +352,11 @@ class StrokeTessellator {
             taperScale: taperFactor,
           ) *
           nibFactor;
-      final textureAlpha = _textureAlphaFactor(preset.texture, i);
+      final textureAlpha =
+          _textureAlphaFactor(preset.texture, (range?.offset ?? 0) + i);
       final argb = _shadedColor(
-        baseColor.withValues(alpha: (baseColor.a * textureAlpha).clamp(0.08, 1.0)),
+        baseColor.withValues(
+            alpha: (baseColor.a * textureAlpha).clamp(0.08, 1.0)),
         tilt,
       ).toARGB32();
 
@@ -351,9 +378,8 @@ class StrokeTessellator {
       0.0,
     );
     final nEnd = Offset(-tEnd.dy, tEnd.dx);
-    final tiltEnd = supportsTilt
-        ? _normalizedTilt(points[last].altitude) * tiltScale
-        : 0.0;
+    final tiltEnd =
+        supportsTilt ? _normalizedTilt(points[last].altitude) * tiltScale : 0.0;
     final alignEnd = _azimuthAlignment(nEnd, points[last].azimuth);
     final rEnd = _effectiveRadius(
       base: baseRadius,
@@ -366,7 +392,7 @@ class StrokeTessellator {
     );
     final argbEnd = _shadedColor(baseColor, tiltEnd).toARGB32();
 
-    if (!isFlatHighlighter) {
+    if (!isFlatHighlighter && (range?.tail ?? true)) {
       const capSteps = 5;
       final baseEndAngle = math.atan2(-nEnd.dy, -nEnd.dx);
       for (int k = 0; k <= capSteps; k++) {
@@ -462,4 +488,102 @@ class _RawStrip {
   final List<double> positions;
   final List<int> colors;
   _RawStrip(this.positions, this.colors);
+}
+
+/// Immutable range of prepared points with contextual samples on either side.
+class _RibbonRange {
+  final int first, last, offset;
+  final bool head, tail;
+  const _RibbonRange(this.first, this.last, this.offset, this.head, this.tail);
+}
+
+/// Reuses completed ribbon chunks and rebuilds only the unfinished tail.
+/// Each chunk and its successor share an identical cross-section, using
+/// Catmull-Rom halo samples for tangents. There are no interior end caps or
+/// overlapping triangles, including for translucent highlighter ink.
+class IncrementalLiveMesh {
+  static const int chunkSamples = 64;
+  static const int lookaheadSamples = 12;
+  final String colorHex;
+  final double lineWidth;
+  final String toolType;
+  final double opacity;
+  final List<Vertices> _frozen = [];
+  Vertices? tail;
+  int _start = 0;
+  int _preparedStart = 0;
+  int _previousCount = 0;
+  int lastProcessedSamples = 0;
+
+  IncrementalLiveMesh({
+    required this.colorHex,
+    required this.lineWidth,
+    required this.toolType,
+    this.opacity = 1.0,
+  });
+
+  // Read-only view of completed meshes, rebuilt only when a chunk is sealed.
+  List<Vertices> _sealed = const [];
+  List<Vertices> get frozenChunks => _sealed;
+
+  void reset() {
+    _frozen.clear();
+    _sealed = const [];
+    tail = null;
+    _start = 0;
+    _preparedStart = 0;
+    _previousCount = 0;
+    lastProcessedSamples = 0;
+  }
+
+  /// The caller owns an append-only raw buffer; reset when editing or snapping it.
+  void update(List<StrokePoint> points) {
+    if (points.length < _previousCount) reset();
+    lastProcessedSamples = 0;
+    if (points.isEmpty) {
+      reset();
+      return;
+    }
+    var sealed = false;
+    while (points.length - 1 - _start >= chunkSamples + lookaheadSamples) {
+      final end = _start + chunkSamples;
+      final range = _mesh(points, end, tailCap: false);
+      if (range.mesh != null) _frozen.add(range.mesh!);
+      _preparedStart += range.span;
+      _start = end;
+      sealed = true;
+    }
+    if (sealed) _sealed = List<Vertices>.unmodifiable(_frozen);
+    tail = _mesh(points, points.length - 1, tailCap: true).mesh;
+    _previousCount = points.length;
+  }
+
+  ({Vertices? mesh, int span}) _mesh(List<StrokePoint> points, int end,
+      {required bool tailCap}) {
+    // Two-point halos ensure both sides use the same smoothed neighbors at
+    // a shared section; the actual emitted range excludes the halo.
+    final left = math.max(0, _start - 2);
+    final right = math.min(points.length, end + 3);
+    lastProcessedSamples += right - left;
+    final prepared = StrokeSmoother.smooth(points.sublist(left, right),
+        targetSegmentLength: 4.5, deduplicate: false);
+    final first = prepared.indexWhere((p) => identical(p, points[_start]));
+    final last = prepared.lastIndexWhere((p) => identical(p, points[end]));
+    if (first < 0 || last < first)
+      throw StateError('Missing incremental ribbon anchor');
+    final raw = StrokeTessellator._tessellateRaw(prepared,
+        colorHex: colorHex,
+        lineWidth: lineWidth,
+        toolType: toolType,
+        opacity: opacity,
+        fastLive: false,
+        range: _RibbonRange(
+            first, last, _preparedStart - first, _start == 0, tailCap));
+    final mesh = raw == null || raw.positions.isEmpty
+        ? null
+        : Vertices.raw(
+            VertexMode.triangleStrip, Float32List.fromList(raw.positions),
+            colors: Int32List.fromList(raw.colors));
+    return (mesh: mesh, span: last - first);
+  }
 }

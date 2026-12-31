@@ -80,7 +80,6 @@ class _CustomNoteAppState extends State<CustomNoteApp> {
         ),
       );
     }
-    HandwritingOcrService.instance.ensureDigitalInkModel();
     sw.stop();
     InkwellPerfMonitor.instance
         .recordMeasure('cold_start', sw.elapsedMicroseconds / 1000.0);
@@ -88,6 +87,16 @@ class _CustomNoteAppState extends State<CustomNoteApp> {
     setState(() {
       _settings = settings;
       _ready = true;
+    });
+    // Defer ML Kit Digital Ink model check/warmup until after the first UI frame
+    // so cold-start rendering is never delayed by 700+ MDD file group registrations.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Future<void>.delayed(const Duration(milliseconds: 600), () async {
+        final ok = await HandwritingOcrService.instance.ensureDigitalInkModel();
+        if (ok) {
+          await HandwritingOcrService.instance.warmupDigitalInk();
+        }
+      });
     });
   }
 
@@ -157,7 +166,33 @@ class _CustomNoteAppState extends State<CustomNoteApp> {
               },
             )
           : const Scaffold(
-              body: SizedBox.shrink(),
+              body: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.edit_note_rounded,
+                      size: 40,
+                      color: Color(0xFF3D5AFE),
+                    ),
+                    SizedBox(height: 12),
+                    Text(
+                      'Inkwell',
+                      style: TextStyle(
+                        fontFamily: 'PlayfairDisplay',
+                        fontSize: 22,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    SizedBox(height: 16),
+                    SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: CircularProgressIndicator(strokeWidth: 2.5),
+                    ),
+                  ],
+                ),
+              ),
             ),
     );
   }
