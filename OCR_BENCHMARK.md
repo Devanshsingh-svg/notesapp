@@ -48,12 +48,14 @@ competitor results. Device/system timing should separately report debounce,
 queue, model readiness, preprocessing, inference and ranking where possible.
 
 Manual smoke test:
-1. Turn on Live OCR Review; write a short word and pause. Ink must remain.
-2. Review, correct, and apply text with replacement checkbox off; both remain.
-3. Draw more ink, review, explicitly opt into replacement; only unchanged
-   attributed strokes may be removed. Undo must restore the stroke(s).
-4. Switch pages or erase while recognition runs; stale results must not alter
-   either page. Confirm offline/cold model never blocks writing.
-5. Keep drawing while proposals arrive; no modal opens until Review is tapped.
-   The pending stroke batch and review queue are bounded; older proposals can
-   be discarded without discarding handwriting.
+1. Enable Auto handwriting, write a short word and pause. The downloaded
+   Digital Ink model should convert attributed strokes into editable text.
+2. Undo the automatic conversion and confirm the original ink returns.
+3. Draw unrelated diagrams or unrecognized ink: they must remain. If attribution
+   is incomplete the suggestion requires review. Recognition failures show
+   Retry; check cold-model and offline behavior without blocking writing.
+4. Switch pages or disable automatic mode while recognition runs. Late results
+   must not alter either page. Keep writing while a result is in flight and
+   confirm the full group is recognized after a pause.
+5. Test realistic handwriting, punctuation, numbers and multilingual samples
+   on a real device; the default model is English and recognition can be wrong.

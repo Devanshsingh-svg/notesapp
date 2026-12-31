@@ -2590,7 +2590,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
         tooltip: 'Laser Pointer',
       ),
       Tooltip(
-        message: 'Handwriting Review ($_activeFontFamily)',
+        message: 'Auto handwriting ($_activeFontFamily)',
         child: InkWell(
           borderRadius: BorderRadius.circular(12),
           onTap: () {

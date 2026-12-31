@@ -92,19 +92,19 @@ void main() {
             RecognizedHandwritingBlock(
                 text: 'hello',
                 worldRect: strokes.first.bounds,
-                sourceStrokeIds: strokes.map((s) => s.id).toList())
+                sourceStrokeIds: const [])
           ],
         ),
       )));
       await tester.pumpAndSettle();
-      final reviewToggle = find.byTooltip('Handwriting Review (Caveat)');
+      final reviewToggle = find.byTooltip('Auto handwriting (Caveat)');
       await tester.ensureVisible(reviewToggle);
       await tester.tap(reviewToggle);
       await tester.pumpAndSettle();
       // Enabling handwriting review must not open a settings popover.
       final start = Offset(size.width * .35, size.height * .64);
       await tester.dragFrom(start, const Offset(55, 24));
-      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump(const Duration(milliseconds: 900));
       await tester.pump();
       expect(page.strokes, hasLength(1));
       final dismiss = find.byTooltip('Dismiss recognition');

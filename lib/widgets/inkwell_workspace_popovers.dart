@@ -39,8 +39,8 @@ class InkwellStrokeSampleStrip extends StatelessWidget {
     final previewBg = color.computeLuminance() < 0.22
         ? const Color(0xFFFBF7EF)
         : (color.computeLuminance() > 0.78
-              ? const Color(0xFF1E2026)
-              : tokens.bgApp);
+            ? const Color(0xFF1E2026)
+            : tokens.bgApp);
     return Container(
       height: 46,
       decoration: BoxDecoration(
@@ -80,8 +80,7 @@ class _SampleWavePainter extends CustomPainter {
     for (int i = 0; i <= 32; i++) {
       final t = i / 32.0;
       final x = 16 + t * (size.width - 32);
-      final y =
-          size.height * 0.5 +
+      final y = size.height * 0.5 +
           math.sin(t * math.pi * 2.4) * (size.height * 0.24);
       final press = 0.5 + 0.5 * math.sin(t * math.pi);
       pts.add(StrokePoint(x: x, y: y, pressure: press, timestamp: t));
@@ -327,9 +326,8 @@ class InkwellPenPopover extends StatelessWidget {
                 ),
                 const SizedBox(width: 6),
                 IconButton(
-                  tooltip: isFav
-                      ? 'Remove from favorites'
-                      : 'Save as favorite pen',
+                  tooltip:
+                      isFav ? 'Remove from favorites' : 'Save as favorite pen',
                   visualDensity: VisualDensity.compact,
                   onPressed: onToggleFavoritePen,
                   icon: Icon(
@@ -485,7 +483,7 @@ class InkwellPenPopover extends StatelessWidget {
               dense: true,
               contentPadding: EdgeInsets.zero,
               title: Text(
-                'Handwriting Review (${digitalInkReady ? "Ready" : "Loading"})',
+                'Auto handwriting (${digitalInkReady ? "Ready" : "Loading"})',
                 style: const TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,
@@ -1120,9 +1118,8 @@ Future<void> _performExport({
     return;
   }
 
-  final pagesToRender = allPages
-      ? notebook.pages
-      : [notebook.pages[activePageIndex]];
+  final pagesToRender =
+      allPages ? notebook.pages : [notebook.pages[activePageIndex]];
   final pngPaths = <String>[];
 
   for (int i = 0; i < pagesToRender.length; i++) {
@@ -1357,9 +1354,9 @@ Future<List<int>?> _renderExportPagePng(
 
   canvas.restore();
   final img = await recorder.endRecording().toImage(
-    width.round(),
-    height.round(),
-  );
+        width.round(),
+        height.round(),
+      );
   final bd = await img.toByteData(format: ui.ImageByteFormat.png);
   img.dispose();
   return bd?.buffer.asUint8List();

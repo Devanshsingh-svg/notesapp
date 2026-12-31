@@ -87,6 +87,9 @@ class InfiniteNoteCanvas extends StatefulWidget {
   final double simulatedTiltDegrees;
   final bool autoConvertToFont;
 
+  /// Disable for explicit proposal review in host integrations.
+  final bool autoApplyRecognizedText;
+
   /// Bottom clearance reserved for controls owned by the host workspace.
   final double reviewBottomInset;
 
@@ -133,6 +136,7 @@ class InfiniteNoteCanvas extends StatefulWidget {
     required this.inputMode,
     required this.simulatedTiltDegrees,
     this.autoConvertToFont = false,
+    this.autoApplyRecognizedText = true,
     this.reviewBottomInset = 12,
     this.liveOcrRecognizer,
     this.beautifyHandwriting = false,
@@ -412,6 +416,29 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     const [],
   );
   final ValueNotifier<bool> _liveOcrWorking = ValueNotifier(false);
+  final ValueNotifier<bool> _liveOcrFailure = ValueNotifier(false);
+  List<Stroke> _failedAutoStrokes = const [];
+
+  void _retryFailedAutoOcr() {
+    final live = {for (final stroke in widget.page.strokes) stroke.id: stroke};
+    for (final stroke in _failedAutoStrokes) {
+      if (identical(live[stroke.id], stroke) &&
+          !_pendingAutoConvertIds.contains(stroke.id)) {
+        _pendingAutoConvertIds.add(stroke.id);
+      }
+    }
+    _failedAutoStrokes = const [];
+    _liveOcrFailure.value = false;
+    if (_pendingAutoConvertIds.isEmpty) return;
+    if (!_liveModelReady) {
+      HandwritingOcrService.instance.retryModelDownload();
+      return;
+    }
+    _autoConvertTimer?.cancel();
+    _autoConvertTimer =
+        Timer(const Duration(milliseconds: 700), _runAutoConvert);
+  }
+
   bool get _liveModelReady =>
       widget.liveOcrRecognizer != null ||
       HandwritingOcrService.instance.digitalInkReady.value;
@@ -431,6 +458,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
 
   void _clearLiveOcrDrafts() {
     if (_liveOcrDrafts.value.isNotEmpty) _liveOcrDrafts.value = const [];
+    _failedAutoStrokes = const [];
+    _liveOcrFailure.value = false;
   }
 
   bool get canUndo => _undoStack.isNotEmpty;
@@ -500,6 +529,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     );
     _liveOcrDrafts.dispose();
     _liveOcrWorking.dispose();
+    _liveOcrFailure.dispose();
     _ocrRevision++;
     HandwritingOcrService.instance.invalidatePendingProvisional(
       pageId: widget.page.id,
@@ -2334,7 +2364,10 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         final isTinyTap =
             stroke.points.length <= 2 && stroke.bounds.longestSide < 8.0;
         // Highlighter strokes are annotations, not handwritten text.
-        if (!isTinyTap && widget.toolMode != CanvasToolMode.highlighter) {
+        if ((!isTinyTap ||
+                _pendingAutoConvertIds.isNotEmpty ||
+                _isAutoConverting) &&
+            widget.toolMode != CanvasToolMode.highlighter) {
           _pendingAutoConvertIds.add(stroke.id);
           if (_pendingAutoConvertIds.length > _maxLivePendingStrokes) {
             _pendingAutoConvertIds.removeRange(
@@ -2344,7 +2377,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
           }
           final isStylus = event.kind == PointerDeviceKind.stylus ||
               event.kind == PointerDeviceKind.invertedStylus;
-          final int delayMs = isStylus ? 350 : 500;
+          final int delayMs = isStylus ? 700 : 800;
           _lastAutoConvertDebounceMs = delayMs.toDouble();
           _autoConvertTimer?.cancel();
           if (_liveModelReady) {
@@ -2398,6 +2431,15 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     _eraserCursorWorld = null;
     _frameState.notifyFrame();
     _scheduleTileRefresh();
+    if (mounted &&
+        widget.autoConvertToFont &&
+        _liveModelReady &&
+        _pendingAutoConvertIds.isNotEmpty &&
+        !_isAutoConverting) {
+      _autoConvertTimer?.cancel();
+      _autoConvertTimer =
+          Timer(const Duration(milliseconds: 700), _runAutoConvert);
+    }
   }
 
   Offset _snapToRulerIfClose(Offset worldPos) {
@@ -2771,17 +2813,37 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
               preContext: preContext,
             );
       if (!mounted ||
-          result == null ||
-          result.fullText.trim().isEmpty ||
+          !widget.autoConvertToFont ||
           widget.page.id != startPageId ||
           _ocrRevision != token.revision) return;
+      final live = {for (final s in widget.page.strokes) s.id: s};
+      if (!pendingStrokes.every((s) => identical(live[s.id], s))) return;
 
+      // If writing continued during inference, recognize the whole group after
+      // the next pause, even when this partial inference returned no result.
+      if (_isDrawingLiveStroke ||
+          _currentStroke != null ||
+          _pendingAutoConvertIds.isNotEmpty) {
+        final queued = _pendingAutoConvertIds.toSet();
+        _pendingAutoConvertIds
+          ..clear()
+          ..addAll(pendingStrokes.map((s) => s.id))
+          ..addAll(queued);
+        return;
+      }
+      if (result == null || result.fullText.trim().isEmpty) {
+        _failedAutoStrokes = List.unmodifiable(pendingStrokes);
+        _liveOcrFailure.value = true;
+        return;
+      }
+      _failedAutoStrokes = const [];
+      _liveOcrFailure.value = false;
       final draft = LiveOcrDraft(
         pageId: startPageId,
         snapshot: pendingStrokes,
         result: result,
       );
-      if (!draft.isCurrent(widget.page)) return;
+      if (widget.autoApplyRecognizedText && _applyAutomaticOcr(draft)) return;
       final drafts = [
         ..._liveOcrDrafts.value.where((d) => d.isCurrent(widget.page)),
         draft,
@@ -2792,6 +2854,13 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       );
     } catch (error) {
       debugPrint('Live handwriting recognition failed: $error');
+      if (mounted &&
+          widget.autoConvertToFont &&
+          widget.page.id == startPageId &&
+          _ocrRevision == token.revision) {
+        _failedAutoStrokes = List.unmodifiable(pendingStrokes);
+        _liveOcrFailure.value = true;
+      }
     } finally {
       _isAutoConverting = false;
       if (mounted) {
@@ -2802,14 +2871,60 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
             !_isDrawingLiveStroke &&
             _currentStroke == null) {
           _autoConvertTimer?.cancel();
-          _lastAutoConvertDebounceMs = 350;
+          _lastAutoConvertDebounceMs = 700;
           _autoConvertTimer = Timer(
-            const Duration(milliseconds: 350),
+            const Duration(milliseconds: 700),
             _runAutoConvert,
           );
         }
       }
     }
+  }
+
+  /// Apply only fully attributed digital-ink blocks. Unrecognized strokes
+  /// remain on the page. The snapshot restores the original ink on Undo.
+  bool _applyAutomaticOcr(LiveOcrDraft draft) {
+    final ids = draft.replacementIds(widget.page);
+    final blocks = draft.result.blocks;
+    if (!draft.result.usedDigitalInk ||
+        ids.isEmpty ||
+        blocks.isEmpty ||
+        blocks.any((b) =>
+            b.text.trim().isEmpty ||
+            b.worldRect.isEmpty ||
+            !b.worldRect.isFinite)) {
+      return false;
+    }
+    final seen = <String>{};
+    for (final block in blocks) {
+      for (final id in block.sourceStrokeIds) {
+        if (!seen.add(id)) return false;
+      }
+    }
+    // A snapshot is required because automatic conversion is one undo step.
+    _pushUndoSnapshot();
+    final sources = {for (final s in draft.snapshot) s.id: s};
+    final idPrefix = DateTime.now().microsecondsSinceEpoch;
+    for (var i = 0; i < blocks.length; i++) {
+      final block = blocks[i];
+      final source = sources[block.sourceStrokeIds.first]!;
+      widget.page.textBlocks.add(TextNoteBlock(
+        id: 'auto_ocr_${idPrefix}_$i',
+        text: block.text.trim(),
+        x: block.worldRect.left,
+        y: block.worldRect.top,
+        fontFamily: widget.activeFontFamily,
+        fontSize: (block.worldRect.height * 0.78).clamp(18.0, 34.0),
+        colorHex: source.colorHex,
+      ));
+    }
+    widget.page.strokes.removeWhere((stroke) => ids.contains(stroke.id));
+    _rebuildIndex();
+    _overlayRevision++;
+    _frameState.notifyFrame();
+    widget.onHistoryChanged();
+    setState(() {});
+    return true;
   }
 
   void _dismissLiveDraft(LiveOcrDraft draft) {
@@ -2899,20 +3014,13 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     return ValueListenableBuilder<List<LiveOcrDraft>>(
       valueListenable: _liveOcrDrafts,
       builder: (context, drafts, _) => ValueListenableBuilder<bool>(
-        valueListenable: _liveOcrWorking,
-        builder: (context, working, _) {
-          if (drafts.isEmpty) {
-            if (!working) {
-              if (widget.liveOcrRecognizer != null)
-                return const SizedBox.shrink();
-              final service = HandwritingOcrService.instance;
-              return ValueListenableBuilder<OcrModelState>(
-                valueListenable: service.modelState,
-                builder: (context, state, _) {
-                  if (state == OcrModelState.ready)
-                    return const SizedBox.shrink();
-                  final retry = state == OcrModelState.error ||
-                      state == OcrModelState.unavailable;
+        valueListenable: _liveOcrFailure,
+        builder: (context, failed, _) => ValueListenableBuilder<bool>(
+          valueListenable: _liveOcrWorking,
+          builder: (context, working, _) {
+            if (drafts.isEmpty) {
+              if (!working) {
+                if (_liveOcrFailure.value) {
                   return Material(
                     elevation: 2,
                     borderRadius: BorderRadius.circular(12),
@@ -2920,68 +3028,96 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 4),
                       child: Row(mainAxisSize: MainAxisSize.min, children: [
-                        Flexible(
-                            child: Text(retry
-                                ? 'OCR model unavailable. Ink is kept.'
-                                : 'Preparing handwriting model. Ink is kept.')),
-                        if (retry)
-                          TextButton(
-                              onPressed: () async {
-                                await service.retryModelDownload();
-                              },
-                              child: const Text('Retry')),
+                        const Flexible(
+                            child:
+                                Text('Could not recognize ink. Ink is kept.')),
+                        TextButton(
+                            onPressed: _retryFailedAutoOcr,
+                            child: const Text('Retry')),
                       ]),
                     ),
                   );
-                },
+                }
+                if (widget.liveOcrRecognizer != null)
+                  return const SizedBox.shrink();
+                final service = HandwritingOcrService.instance;
+                return ValueListenableBuilder<OcrModelState>(
+                  valueListenable: service.modelState,
+                  builder: (context, state, _) {
+                    if (state == OcrModelState.ready)
+                      return const SizedBox.shrink();
+                    final retry = state == OcrModelState.error ||
+                        state == OcrModelState.unavailable;
+                    return Material(
+                      elevation: 2,
+                      borderRadius: BorderRadius.circular(12),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 4),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Flexible(
+                              child: Text(retry
+                                  ? 'Handwriting model unavailable. Ink is kept.'
+                                  : 'Preparing handwriting model. Ink will convert when ready.')),
+                          if (retry)
+                            TextButton(
+                                onPressed: () async {
+                                  await service.retryModelDownload();
+                                },
+                                child: const Text('Retry')),
+                        ]),
+                      ),
+                    );
+                  },
+                );
+              }
+              return const Material(
+                elevation: 2,
+                borderRadius: BorderRadius.all(Radius.circular(12)),
+                child: Padding(
+                  padding: EdgeInsets.all(10),
+                  child: Text('Converting handwriting...'),
+                ),
               );
             }
-            return const Material(
-              elevation: 2,
-              borderRadius: BorderRadius.all(Radius.circular(12)),
-              child: Padding(
-                padding: EdgeInsets.all(10),
-                child: Text('Recognizing handwriting...'),
-              ),
-            );
-          }
-          final draft = drafts.first;
-          return Material(
-            elevation: 3,
-            borderRadius: BorderRadius.circular(12),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        draft.result.fullText,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+            final draft = drafts.first;
+            return Material(
+              elevation: 3,
+              borderRadius: BorderRadius.circular(12),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          draft.result.fullText,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                    ),
-                    TextButton(
-                      onPressed: () => _reviewLiveDraft(draft),
-                      child: Text(
-                        drafts.length > 1
-                            ? 'Review (${drafts.length})'
-                            : 'Review',
+                      TextButton(
+                        onPressed: () => _reviewLiveDraft(draft),
+                        child: Text(
+                          drafts.length > 1
+                              ? 'Review (${drafts.length})'
+                              : 'Review',
+                        ),
                       ),
-                    ),
-                    IconButton(
-                      tooltip: 'Dismiss recognition',
-                      onPressed: () => _dismissLiveDraft(draft),
-                      icon: const Icon(Icons.close, size: 18),
-                    ),
-                  ],
+                      IconButton(
+                        tooltip: 'Dismiss recognition',
+                        onPressed: () => _dismissLiveDraft(draft),
+                        icon: const Icon(Icons.close, size: 18),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }

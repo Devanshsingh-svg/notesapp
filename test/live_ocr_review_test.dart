@@ -41,6 +41,7 @@ Widget canvas(GlobalKey<InfiniteNoteCanvasState> key, NotePage note,
         inputMode: DrawingInputMode.universalStylus,
         simulatedTiltDegrees: 90,
         autoConvertToFont: true,
+        autoApplyRecognizedText: false,
         liveOcrRecognizer: recognize,
         onHistoryChanged: () {},
       )),
@@ -48,7 +49,7 @@ Widget canvas(GlobalKey<InfiniteNoteCanvasState> key, NotePage note,
 
 Future<void> draw(WidgetTester tester) async {
   await tester.dragFrom(const Offset(200, 200), const Offset(100, 60));
-  await tester.pump(const Duration(milliseconds: 600));
+  await tester.pump(const Duration(milliseconds: 900));
   await tester.pump();
 }
 
@@ -187,7 +188,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 16));
     }
     await gesture.up();
-    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 900));
     await tester.pumpAndSettle();
     final original = note.strokes.single;
     expect(original.points.length, greaterThanOrEqualTo(4));
