@@ -11,6 +11,7 @@ import '../motion/inkwell_motion.dart';
 import '../perf/inkwell_perf_monitor.dart';
 import '../persistence/notebook_repository.dart';
 import '../services/handwriting_ocr_service.dart';
+import '../services/live_ocr_review.dart';
 import '../services/native_media_service.dart';
 import '../services/notebook_search_service.dart';
 import '../theme/inkwell_theme.dart';
@@ -172,9 +173,11 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
       final save = _needsFullSave || _saveQueued
           ? _repo.saveNotebook(_notebook)
           : _repo.savePageOnly(_notebook, _activePage);
-      unawaited(save.catchError((Object error) {
-        debugPrint('Final workspace save failed: $error');
-      }));
+      unawaited(
+        save.catchError((Object error) {
+          debugPrint('Final workspace save failed: $error');
+        }),
+      );
     }
     _zoomNotifier.dispose();
     _savingNotifier.dispose();
@@ -352,7 +355,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-              content: Text('Save failed. Your edits are still in memory.')),
+            content: Text('Save failed. Your edits are still in memory.'),
+          ),
         );
       }
     }
@@ -635,7 +639,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
         _notebook.audioRecordings.insert(
           0,
           AudioRecordingMeta(
-            id: _activeRecordingId ??
+            id:
+                _activeRecordingId ??
                 'aud_${DateTime.now().millisecondsSinceEpoch}',
             filePath: _recordingPath!,
             durationMs: duration > 0 ? duration : _recordingElapsedMs,
@@ -665,8 +670,9 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
       _audioTicker = Timer.periodic(const Duration(milliseconds: 250), (_) {
         if (!mounted || _recordingStartedAt == null) return;
         setState(() {
-          _recordingElapsedMs =
-              DateTime.now().difference(_recordingStartedAt!).inMilliseconds;
+          _recordingElapsedMs = DateTime.now()
+              .difference(_recordingStartedAt!)
+              .inMilliseconds;
         });
       });
       setState(() {
@@ -885,7 +891,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                 final text = ctrl.text.trim();
                 if (text.isNotEmpty) {
                   final block = TextNoteBlock(
-                    id: existing?.id ??
+                    id:
+                        existing?.id ??
                         'txt_${DateTime.now().microsecondsSinceEpoch}',
                     text: text,
                     x: existing?.x ?? worldPos.dx,
@@ -996,7 +1003,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                 final txt = ctrl.text.trim();
                 if (txt.isNotEmpty) {
                   final note = StickyNoteItem(
-                    id: existing?.id ??
+                    id:
+                        existing?.id ??
                         'stk_note_${DateTime.now().microsecondsSinceEpoch}',
                     text: txt,
                     x: existing?.x ?? worldPos.dx - 80,
@@ -1225,10 +1233,12 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     double fontSize = 22.0;
     // Default to preserving handwriting, including diagrams and raster OCR.
     bool replaceStrokes = false;
-    final attributedIds = result
-        .matchingBlocks(snapshot, page.strokes)
-        .expand((block) => block.sourceStrokeIds)
-        .toSet();
+    final review = LiveOcrDraft(
+      pageId: page.id,
+      snapshot: snapshot,
+      result: result,
+    );
+    final attributedIds = review.replacementIds(page);
 
     await showDialog(
       context: context,
@@ -1305,7 +1315,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                     onChanged: attributedIds.isEmpty
                         ? null
                         : (v) =>
-                            setDialogState(() => replaceStrokes = v ?? false),
+                              setDialogState(() => replaceStrokes = v ?? false),
                   ),
                 ],
               ),
@@ -1330,17 +1340,28 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                   id: 'txt_${DateTime.now().microsecondsSinceEpoch}',
                   text: text,
                   x: origin.dx,
-                  y: origin.dy,
+                  y: replaceStrokes
+                      ? origin.dy
+                      : result.strokesBounds.bottom + 12,
                   fontFamily: selectedFont,
                   fontSize: fontSize,
                   colorHex: _activeColorHex,
                 );
                 if (mounted && identical(_activePage, page)) {
                   // Revalidate after the user edits the text in the dialog.
-                  final currentIds = result
-                      .matchingBlocks(snapshot, page.strokes)
-                      .expand((block) => block.sourceStrokeIds)
-                      .toSet();
+                  final currentIds = review.replacementIds(page);
+                  if (!review.isCurrent(page) ||
+                      (replaceStrokes && currentIds.isEmpty)) {
+                    Navigator.pop(ctx);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'The source ink changed. No handwriting was removed.',
+                        ),
+                      ),
+                    );
+                    return;
+                  }
                   _canvasKey.currentState?.applyOcrTextBlocks([
                     block,
                   ], replaceStrokeIds: replaceStrokes ? currentIds : const {});
@@ -1540,15 +1561,19 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                         );
                       }
                     });
-                    unawaited(_saveNotebook().catchError((Object error) {
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
+                    unawaited(
+                      _saveNotebook().catchError((Object error) {
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
                               content: Text(
-                                  'Could not save paper settings. Please retry.')),
-                        );
-                      }
-                    }));
+                                'Could not save paper settings. Please retry.',
+                              ),
+                            ),
+                          );
+                        }
+                      }),
+                    );
                     Navigator.pop(ctx);
                   },
                   child: Text(
@@ -1661,7 +1686,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     final canUndo = _canvasKey.currentState?.canUndo ?? false;
     final canRedo = _canvasKey.currentState?.canRedo ?? false;
     final isTablet = MediaQuery.sizeOf(context).width >= 720;
-    final isPdfPage = page.backgroundImagePath != null &&
+    final isPdfPage =
+        page.backgroundImagePath != null &&
         page.backgroundImagePath!.isNotEmpty;
 
     return PopScope(
@@ -1693,7 +1719,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
               LogicalKeyboardKey.keyZ,
               control: true,
               shift: true,
-            ): () => _canvasKey.currentState?.redo(),
+            ): () =>
+                _canvasKey.currentState?.redo(),
             const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
                 _canvasKey.currentState?.redo(),
             const SingleActivator(LogicalKeyboardKey.keyZ, meta: true): () =>
@@ -1817,15 +1844,15 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                       _currentAudioOffsetMs,
                                   activeAudioRecordingIdProvider: () =>
                                       _isRecordingAudio
-                                          ? _activeRecordingId
-                                          : null,
+                                      ? _activeRecordingId
+                                      : null,
                                   onStrokeAudioSeek: (ms) =>
                                       _playRecording(seekMs: ms),
                                   onStrokeAudioSeekWithRecording: (recId, ms) =>
                                       _playRecording(
-                                    recordingId: recId,
-                                    seekMs: ms,
-                                  ),
+                                        recordingId: recId,
+                                        seekMs: ms,
+                                      ),
                                   onSelectionChanged: (hasSel) => setState(
                                     () => _hasLassoSelection = hasSel,
                                   ),
@@ -1988,65 +2015,74 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                   valueListenable: _saveErrorNotifier,
                                   builder: (_, saveErr, __) =>
                                       ValueListenableBuilder<bool>(
-                                    valueListenable: _savingNotifier,
-                                    builder: (_, syncing, __) {
-                                      final failed = saveErr != null;
-                                      final bg = failed
-                                          ? tokens.danger
-                                              .withValues(alpha: 0.14)
-                                          : (syncing
-                                              ? tokens.accentSoft
-                                              : tokens.success.withValues(
-                                                  alpha: 0.12,
-                                                ));
-                                      final fg = failed
-                                          ? tokens.danger
-                                          : (syncing
-                                              ? tokens.accent
-                                              : tokens.success);
-                                      final label = failed
-                                          ? 'Retry Save'
-                                          : (syncing ? 'Saving' : 'Saved');
-                                      final icon = failed
-                                          ? Icons.error_outline_rounded
-                                          : (syncing
-                                              ? Icons.sync_rounded
-                                              : Icons.check_circle_rounded);
-                                      return InkWell(
-                                        borderRadius:
-                                            BorderRadius.circular(999),
-                                        onTap: failed
-                                            ? () => unawaited(_retrySave())
-                                            : null,
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 3,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: bg,
-                                            borderRadius:
-                                                BorderRadius.circular(999),
-                                          ),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Icon(icon, size: 13, color: fg),
-                                              const SizedBox(width: 4),
-                                              Text(
-                                                label,
-                                                style: TextStyle(
-                                                  fontSize: 11,
-                                                  fontWeight: FontWeight.w600,
-                                                  color: fg,
-                                                ),
+                                        valueListenable: _savingNotifier,
+                                        builder: (_, syncing, __) {
+                                          final failed = saveErr != null;
+                                          final bg = failed
+                                              ? tokens.danger.withValues(
+                                                  alpha: 0.14,
+                                                )
+                                              : (syncing
+                                                    ? tokens.accentSoft
+                                                    : tokens.success.withValues(
+                                                        alpha: 0.12,
+                                                      ));
+                                          final fg = failed
+                                              ? tokens.danger
+                                              : (syncing
+                                                    ? tokens.accent
+                                                    : tokens.success);
+                                          final label = failed
+                                              ? 'Retry Save'
+                                              : (syncing ? 'Saving' : 'Saved');
+                                          final icon = failed
+                                              ? Icons.error_outline_rounded
+                                              : (syncing
+                                                    ? Icons.sync_rounded
+                                                    : Icons
+                                                          .check_circle_rounded);
+                                          return InkWell(
+                                            borderRadius: BorderRadius.circular(
+                                              999,
+                                            ),
+                                            onTap: failed
+                                                ? () => unawaited(_retrySave())
+                                                : null,
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 8,
+                                                    vertical: 3,
+                                                  ),
+                                              decoration: BoxDecoration(
+                                                color: bg,
+                                                borderRadius:
+                                                    BorderRadius.circular(999),
                                               ),
-                                            ],
-                                          ),
-                                        ),
-                                      );
-                                    },
-                                  ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    icon,
+                                                    size: 13,
+                                                    color: fg,
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                  Text(
+                                                    label,
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                      color: fg,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                      ),
                                 ),
                               ),
                             ],
@@ -2064,8 +2100,10 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                               IconButton(
                                 tooltip: 'Search Notes',
                                 onPressed: _openFtsSearchDialog,
-                                icon:
-                                    const Icon(Icons.search_rounded, size: 20),
+                                icon: const Icon(
+                                  Icons.search_rounded,
+                                  size: 20,
+                                ),
                               ),
                             if (isTablet)
                               IconButton(
@@ -2086,8 +2124,9 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                       ? Icons.stop_circle_rounded
                                       : Icons.mic_none_rounded,
                                   size: 20,
-                                  color:
-                                      _isRecordingAudio ? tokens.danger : null,
+                                  color: _isRecordingAudio
+                                      ? tokens.danger
+                                      : null,
                                 ),
                               ),
                             if (isTablet)
@@ -2135,7 +2174,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                       _toggleAudioRecording();
                                     } else {
                                       setState(
-                                          () => _showAudioBar = !_showAudioBar);
+                                        () => _showAudioBar = !_showAudioBar,
+                                      );
                                     }
                                     break;
                                   case 'ocr':
@@ -2193,18 +2233,24 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                               itemBuilder: (_) => [
                                 if (!isTablet) ...[
                                   const PopupMenuItem(
-                                      value: 'search',
-                                      child: Text('Search Notes')),
+                                    value: 'search',
+                                    child: Text('Search Notes'),
+                                  ),
                                   PopupMenuItem(
-                                      value: 'audio',
-                                      child: Text(_isRecordingAudio
+                                    value: 'audio',
+                                    child: Text(
+                                      _isRecordingAudio
                                           ? 'Stop Audio'
-                                          : 'Audio Notes')),
+                                          : 'Audio Notes',
+                                    ),
+                                  ),
                                   PopupMenuItem(
-                                      value: 'ocr',
-                                      enabled: !_isRunningOcr,
-                                      child: const Text(
-                                          'Recognize Handwriting (OCR)')),
+                                    value: 'ocr',
+                                    enabled: !_isRunningOcr,
+                                    child: const Text(
+                                      'Recognize Handwriting (OCR)',
+                                    ),
+                                  ),
                                 ],
                                 const PopupMenuItem(
                                   value: 'paper',
@@ -2294,24 +2340,26 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                                 tooltip: 'Undo (Ctrl+Z)',
                                 onPressed:
                                     (_canvasKey.currentState?.canUndo ?? false)
-                                        ? () => _canvasKey.currentState?.undo()
-                                        : null,
+                                    ? () => _canvasKey.currentState?.undo()
+                                    : null,
                                 icon: const Icon(Icons.undo_rounded, size: 20),
                               ),
                               IconButton(
                                 tooltip: 'Redo (Ctrl+Shift+Z)',
                                 onPressed:
                                     (_canvasKey.currentState?.canRedo ?? false)
-                                        ? () => _canvasKey.currentState?.redo()
-                                        : null,
+                                    ? () => _canvasKey.currentState?.redo()
+                                    : null,
                                 icon: const Icon(Icons.redo_rounded, size: 20),
                               ),
                               IconButton(
-                                tooltip: _inputMode ==
+                                tooltip:
+                                    _inputMode ==
                                         DrawingInputMode.activeStylusOnly
                                     ? 'Allow finger drawing'
                                     : 'Use stylus only',
-                                color: _inputMode ==
+                                color:
+                                    _inputMode ==
                                         DrawingInputMode.activeStylusOnly
                                     ? tokens.accent
                                     : tokens.textMuted,
@@ -2385,7 +2433,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
                     // 5. AUDIO BAR
                     if (_showAudioBar)
                       Positioned(
-                        top: (_dockEdge == _DockEdge.top && !_toolbarCollapsed
+                        top:
+                            (_dockEdge == _DockEdge.top && !_toolbarCollapsed
                                 ? 132
                                 : 66) +
                             (_hasLassoSelection ? 56 : 0),
@@ -2536,7 +2585,7 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
         tooltip: 'Laser Pointer',
       ),
       Tooltip(
-        message: 'Live Font Mode ($_activeFontFamily)',
+        message: 'Live OCR Review ($_activeFontFamily)',
         child: InkWell(
           borderRadius: BorderRadius.circular(12),
           onTap: () {
@@ -2557,8 +2606,9 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
             height: 38,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color:
-                  _autoConvertToFont ? tokens.accentSoft : Colors.transparent,
+              color: _autoConvertToFont
+                  ? tokens.accentSoft
+                  : Colors.transparent,
               borderRadius: BorderRadius.circular(12),
             ),
             child: Icon(
@@ -2670,7 +2720,8 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
 
   Widget _favPenButton(InkwellColors tokens, String penId) {
     final preset = PenPresetConfig.byId(penId);
-    final isCurrent = _activePenId == penId &&
+    final isCurrent =
+        _activePenId == penId &&
         (_toolMode == CanvasToolMode.pen || _toolMode == CanvasToolMode.pencil);
     return Tooltip(
       message: 'Favorite: ${preset.name}',
@@ -2713,10 +2764,12 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
     required IconData icon,
     required String tooltip,
   }) {
-    final isEraserGroup = mode == CanvasToolMode.strokeEraser &&
+    final isEraserGroup =
+        mode == CanvasToolMode.strokeEraser &&
         (_toolMode == CanvasToolMode.strokeEraser ||
             _toolMode == CanvasToolMode.precisionEraser);
-    final isPenGroup = mode == CanvasToolMode.pen &&
+    final isPenGroup =
+        mode == CanvasToolMode.pen &&
         (_toolMode == CanvasToolMode.pen || _toolMode == CanvasToolMode.pencil);
     final isSelected = _toolMode == mode || isEraserGroup || isPenGroup;
 
@@ -2727,8 +2780,9 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
           final sw = Stopwatch()..start();
           setState(() {
             if (isSelected && popover != null) {
-              _activePopover =
-                  _activePopover == popover ? _ActivePopover.none : popover;
+              _activePopover = _activePopover == popover
+                  ? _ActivePopover.none
+                  : popover;
             } else {
               _toolMode = mode;
               if (mode == CanvasToolMode.pen ||
@@ -2752,9 +2806,9 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
         onLongPress: popover == null
             ? null
             : () => setState(() {
-                  _toolMode = mode;
-                  _activePopover = popover;
-                }),
+                _toolMode = mode;
+                _activePopover = popover;
+              }),
         child: Container(
           width: 40,
           height: 40,
@@ -3048,8 +3102,9 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
           children: [
             FilledButton.icon(
               style: FilledButton.styleFrom(
-                backgroundColor:
-                    _isRecordingAudio ? tokens.danger : tokens.accent,
+                backgroundColor: _isRecordingAudio
+                    ? tokens.danger
+                    : tokens.accent,
                 visualDensity: VisualDensity.compact,
               ),
               onPressed: _toggleAudioRecording,
@@ -3069,8 +3124,9 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
               const SizedBox(width: 8),
               IconButton(
                 visualDensity: VisualDensity.compact,
-                onPressed:
-                    _isPlayingAudio ? _pausePlayback : () => _playRecording(),
+                onPressed: _isPlayingAudio
+                    ? _pausePlayback
+                    : () => _playRecording(),
                 icon: Icon(
                   _isPlayingAudio
                       ? Icons.pause_circle_filled_rounded
@@ -3101,8 +3157,9 @@ class _NotebookWorkspaceScreenState extends State<NotebookWorkspaceScreen> {
   }
 
   Widget _buildRightPanel(InkwellColors tokens) {
-    final prevPage =
-        _activePageIndex > 0 ? _notebook.pages[_activePageIndex - 1] : null;
+    final prevPage = _activePageIndex > 0
+        ? _notebook.pages[_activePageIndex - 1]
+        : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

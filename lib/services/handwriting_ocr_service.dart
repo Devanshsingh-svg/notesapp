@@ -17,6 +17,7 @@ import '../engine/stroke_smoother.dart';
 import '../engine/stroke_tessellator.dart';
 import '../models/notebook_models.dart';
 import 'english_word_lexicon.dart';
+import 'ocr_accuracy.dart';
 import 'notebook_search_service.dart';
 
 class RecognizedHandwritingBlock {
@@ -78,8 +79,10 @@ class OcrSingleFlightScheduler<T> {
     return completer.future;
   }
 
-  Future<T?> _run(Future<T> Function() job,
-      {required double queueWaitMs}) async {
+  Future<T?> _run(
+    Future<T> Function() job, {
+    required double queueWaitMs,
+  }) async {
     _inFlight = true;
     lastQueueWaitMs = queueWaitMs;
     try {
@@ -96,10 +99,10 @@ class OcrSingleFlightScheduler<T> {
         final waitMs = enqueuedAt == null
             ? 0.0
             : DateTime.now().difference(enqueuedAt).inMicroseconds / 1000.0;
-        _run(nextJob, queueWaitMs: waitMs).then(
-          nextCompleter.complete,
-          onError: nextCompleter.completeError,
-        );
+        _run(
+          nextJob,
+          queueWaitMs: waitMs,
+        ).then(nextCompleter.complete, onError: nextCompleter.completeError);
       }
     }
   }
@@ -156,8 +159,10 @@ class OcrPageResult {
     final live = {for (final stroke in current) stroke.id: stroke};
     return blocks.where((block) {
       return block.sourceStrokeIds.isNotEmpty &&
-          block.sourceStrokeIds.every((id) =>
-              originals.containsKey(id) && identical(originals[id], live[id]));
+          block.sourceStrokeIds.every(
+            (id) =>
+                originals.containsKey(id) && identical(originals[id], live[id]),
+          );
     }).toList();
   }
 
@@ -256,46 +261,14 @@ class HandwritingOcrService {
     return hit;
   }
 
-  /// Exact character error rate (Levenshtein distance / reference length).
-  static double computeCharacterErrorRate(String reference, String hypothesis) {
-    final ref = reference.trim();
-    final hyp = hypothesis.trim();
-    if (ref.isEmpty) return hyp.isEmpty ? 0.0 : 1.0;
-    return _levenshtein(ref.runes.toList(), hyp.runes.toList()) / ref.length;
-  }
+  /// Exact character error rate over Unicode code points.
+  static double computeCharacterErrorRate(
+          String reference, String hypothesis) =>
+      OcrAccuracy.cer(reference, hypothesis);
 
-  /// Exact word error rate (Levenshtein distance over whitespace-split words).
-  static double computeWordErrorRate(String reference, String hypothesis) {
-    final ref = reference.trim().isEmpty
-        ? <String>[]
-        : reference.trim().split(RegExp(r'\s+'));
-    final hyp = hypothesis.trim().isEmpty
-        ? <String>[]
-        : hypothesis.trim().split(RegExp(r'\s+'));
-    if (ref.isEmpty) return hyp.isEmpty ? 0.0 : 1.0;
-    return _levenshtein(ref, hyp) / ref.length;
-  }
-
-  static int _levenshtein<E>(List<E> a, List<E> b) {
-    if (a.isEmpty) return b.length;
-    if (b.isEmpty) return a.length;
-    var prev = List<int>.generate(b.length + 1, (i) => i);
-    var curr = List<int>.filled(b.length + 1, 0);
-    for (var i = 1; i <= a.length; i++) {
-      curr[0] = i;
-      for (var j = 1; j <= b.length; j++) {
-        final cost = a[i - 1] == b[j - 1] ? 0 : 1;
-        final del = prev[j] + 1;
-        final ins = curr[j - 1] + 1;
-        final sub = prev[j - 1] + cost;
-        curr[j] = math.min(math.min(del, ins), sub);
-      }
-      final tmp = prev;
-      prev = curr;
-      curr = tmp;
-    }
-    return prev[b.length];
-  }
+  /// Exact word error rate over whitespace-separated words.
+  static double computeWordErrorRate(String reference, String hypothesis) =>
+      OcrAccuracy.wer(reference, hypothesis);
 
   /// Coordinates a final recognition job through the shared single-flight
   /// scheduler so live OCR, manual OCR, and background indexing never pile up
@@ -308,6 +281,10 @@ class HandwritingOcrService {
   }) async {
     _latestRequestedToken = token;
     final res = await _provisionalScheduler.schedule(() async {
+      if (_latestRequestedToken != token) {
+        return const OcrPageResult(
+            fullText: '', blocks: [], strokesBounds: Rect.zero);
+      }
       return recognizeStrokeSubset(
         strokesSnapshot,
         preContext: preContext,
@@ -331,11 +308,18 @@ class HandwritingOcrService {
     double debounceMs = 0,
     String? preContext,
   }) async {
+    // Live ink must never wait on a cold download or trigger raster OCR.
+    if (!digitalInkReady.value) return null;
     _latestRequestedToken = token;
     final res = await _provisionalScheduler.schedule(() async {
+      if (_latestRequestedToken != token) {
+        return const OcrPageResult(
+            fullText: '', blocks: [], strokesBounds: Rect.zero);
+      }
       final result = await recognizeStrokeSubset(
         strokesSnapshot,
         preContext: preContext,
+        requireReadyDigitalInk: true,
         tempKey: 'prov_${token.pageId}_${token.revision}',
         debounceMs: debounceMs,
         queueWaitMs: _provisionalScheduler.lastQueueWaitMs,
@@ -349,16 +333,18 @@ class HandwritingOcrService {
     return res;
   }
 
-  final TextRecognizer _visionRecognizer =
-      TextRecognizer(script: TextRecognitionScript.latin);
+  final TextRecognizer _visionRecognizer = TextRecognizer(
+    script: TextRecognitionScript.latin,
+  );
   final ink_ml.DigitalInkRecognizer _digitalInkRecognizer =
       ink_ml.DigitalInkRecognizer(languageCode: _inkModelTag);
   final ink_ml.DigitalInkRecognizerModelManager _modelManager =
       ink_ml.DigitalInkRecognizerModelManager();
 
   final ValueNotifier<bool> digitalInkReady = ValueNotifier<bool>(false);
-  final ValueNotifier<OcrModelState> modelState =
-      ValueNotifier<OcrModelState>(OcrModelState.idle);
+  final ValueNotifier<OcrModelState> modelState = ValueNotifier<OcrModelState>(
+    OcrModelState.idle,
+  );
   final ValueNotifier<String?> lastModelError = ValueNotifier<String?>(null);
   final ValueNotifier<OcrStageMetrics?> lastMetrics =
       ValueNotifier<OcrStageMetrics?>(null);
@@ -400,12 +386,14 @@ class HandwritingOcrService {
           ink_ml.StrokePoint(x: 16, y: 40, t: 30),
         ]);
       final ink = ink_ml.Ink()..strokes.add(dummyStroke);
-      await _serializeRecognition(() => _digitalInkRecognizer.recognize(
-            ink,
-            context: ink_ml.DigitalInkRecognitionContext(
-              writingArea: ink_ml.WritingArea(width: 160, height: 80),
-            ),
-          ));
+      await _serializeRecognition(
+        () => _digitalInkRecognizer.recognize(
+          ink,
+          context: ink_ml.DigitalInkRecognitionContext(
+            writingArea: ink_ml.WritingArea(width: 160, height: 80),
+          ),
+        ),
+      );
       _digitalInkWarmedUp = true;
     } catch (_) {
       // Non-fatal; first real recognition will initialize normally.
@@ -418,8 +406,9 @@ class HandwritingOcrService {
     modelState.value = OcrModelState.downloading;
     lastModelError.value = null;
     try {
-      final alreadyDownloaded =
-          await _modelManager.isModelDownloaded(_inkModelTag);
+      final alreadyDownloaded = await _modelManager.isModelDownloaded(
+        _inkModelTag,
+      );
       if (alreadyDownloaded) {
         digitalInkReady.value = true;
         modelState.value = OcrModelState.ready;
@@ -497,29 +486,32 @@ class HandwritingOcrService {
     if (strokes.isNotEmpty) {
       totalBounds = _unionBounds(strokes);
 
-      final contentW =
-          math.max(totalBounds.width + padding * 2, minContentWidth);
-      final contentH =
-          math.max(totalBounds.height + padding * 2, minContentHeight);
+      final contentW = math.max(
+        totalBounds.width + padding * 2,
+        minContentWidth,
+      );
+      final contentH = math.max(
+        totalBounds.height + padding * 2,
+        minContentHeight,
+      );
       scale = math.min(size.width / contentW, size.height / contentH);
 
       canvas.save();
       canvas.scale(scale);
-      canvas.translate(
-        -totalBounds.left + padding,
-        -totalBounds.top + padding,
-      );
+      canvas.translate(-totalBounds.left + padding, -totalBounds.top + padding);
 
       final ocrStrokes = highContrastForOcr
           ? strokes
-              .map((s) => Stroke(
-                    id: s.id,
-                    points: s.points,
-                    colorHex: '#111827',
-                    lineWidth: math.max(s.lineWidth, 3.5),
-                    toolType: 'pen',
-                    timestamp: s.timestamp,
-                  ))
+              .map(
+                (s) => Stroke(
+                  id: s.id,
+                  points: s.points,
+                  colorHex: '#111827',
+                  lineWidth: math.max(s.lineWidth, 3.5),
+                  toolType: 'pen',
+                  timestamp: s.timestamp,
+                ),
+              )
               .toList()
           : strokes;
       final vertices = StrokeTessellator.tessellateBatch(ocrStrokes);
@@ -534,9 +526,17 @@ class HandwritingOcrService {
     }
 
     final picture = recorder.endRecording();
-    final image = await picture.toImage(width, height);
-    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
-    image.dispose();
+    ByteData? byteData;
+    try {
+      final image = await picture.toImage(width, height);
+      try {
+        byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      } finally {
+        image.dispose();
+      }
+    } finally {
+      picture.dispose();
+    }
     final bytes = byteData?.buffer.asUint8List();
     if (bytes == null) return null;
 
@@ -580,8 +580,9 @@ class HandwritingOcrService {
               rendered.totalBounds.top -
               rendered.padding,
         );
-        blocks
-            .add(RecognizedHandwritingBlock(text: text, worldRect: worldRect));
+        blocks.add(
+          RecognizedHandwritingBlock(text: text, worldRect: worldRect),
+        );
       }
 
       return OcrPageResult(
@@ -606,6 +607,7 @@ class HandwritingOcrService {
     String tempKey = 'live',
     double debounceMs = 0,
     double queueWaitMs = 0,
+    bool requireReadyDigitalInk = false,
   }) {
     final snapshot = List<Stroke>.unmodifiable(strokes);
     final queued = Stopwatch()..start();
@@ -617,6 +619,7 @@ class HandwritingOcrService {
         tempKey: tempKey,
         debounceMs: debounceMs,
         queueWaitMs: queueWaitMs + queued.elapsedMicroseconds / 1000.0,
+        requireReadyDigitalInk: requireReadyDigitalInk,
       );
     });
   }
@@ -627,6 +630,7 @@ class HandwritingOcrService {
     required String tempKey,
     required double debounceMs,
     required double queueWaitMs,
+    required bool requireReadyDigitalInk,
   }) async {
     if (strokes.isEmpty) {
       return const OcrPageResult(
@@ -638,7 +642,12 @@ class HandwritingOcrService {
 
     final allBounds = _unionBounds(strokes);
     final readinessSw = Stopwatch()..start();
-    final hasDigitalInk = await ensureDigitalInkModel();
+    final hasDigitalInk = requireReadyDigitalInk
+        ? digitalInkReady.value
+        : await ensureDigitalInkModel().timeout(
+            const Duration(seconds: 3),
+            onTimeout: () => false,
+          );
     readinessSw.stop();
     final readinessMs = readinessSw.elapsedMicroseconds / 1000.0;
 
@@ -683,11 +692,15 @@ class HandwritingOcrService {
             _looksLikeNonTextMark(cluster, clusterBounds, text)) {
           continue;
         }
-        blocks.add(RecognizedHandwritingBlock(
-          text: text,
-          worldRect: clusterBounds,
-          sourceStrokeIds: List<String>.unmodifiable(cluster.map((s) => s.id)),
-        ));
+        blocks.add(
+          RecognizedHandwritingBlock(
+            text: text,
+            worldRect: clusterBounds,
+            sourceStrokeIds: List<String>.unmodifiable(
+              cluster.map((s) => s.id),
+            ),
+          ),
+        );
         runningPreContext = text;
       }
 
@@ -723,7 +736,16 @@ class HandwritingOcrService {
       );
     }
 
-    // Fallback: high-contrast cropped image OCR while offline before model download.
+    // A live preview never performs off-screen raster work while the model
+    // is cold. Explicit manual scans can use the slower raster fallback.
+    if (requireReadyDigitalInk) {
+      return OcrPageResult(
+        fullText: '',
+        blocks: const [],
+        strokesBounds: allBounds,
+      );
+    }
+    final rasterSw = Stopwatch()..start();
     final rendered = await _renderStrokesPng(
       strokes,
       width: 960,
@@ -739,7 +761,29 @@ class HandwritingOcrService {
         strokesBounds: Rect.zero,
       );
     }
-    return _recognizeWithVisionOcr(rendered, 'ocr_subset_$tempKey.png');
+    rasterSw.stop();
+    final inferenceSw = Stopwatch()..start();
+    final result = await _recognizeWithVisionOcr(
+      rendered,
+      'ocr_subset_$tempKey.png',
+    );
+    inferenceSw.stop();
+    final metrics = OcrStageMetrics(
+      debounceMs: debounceMs,
+      queueWaitMs: queueWaitMs,
+      modelReadinessMs: readinessMs,
+      preprocessMs: rasterSw.elapsedMicroseconds / 1000.0,
+      inferenceMs: inferenceSw.elapsedMicroseconds / 1000.0,
+      usedDigitalInk: false,
+      clusterCount: result.blocks.length,
+    );
+    lastMetrics.value = metrics;
+    return OcrPageResult(
+      fullText: result.fullText,
+      blocks: result.blocks,
+      strokesBounds: result.strokesBounds,
+      metrics: metrics,
+    );
   }
 
   Future<String> _recognizeClusterDigitalInk(
@@ -783,11 +827,13 @@ class HandwritingOcrService {
         var tMs = ((pt.timestamp - baseT) * 1000.0).round();
         if (tMs < lastT) tMs = lastT + 1;
         lastT = tMs;
-        mlStroke.points.add(ink_ml.StrokePoint(
-          x: (pt.x - bounds.left) + margin,
-          y: (pt.y - bounds.top) + margin,
-          t: tMs,
-        ));
+        mlStroke.points.add(
+          ink_ml.StrokePoint(
+            x: (pt.x - bounds.left) + margin,
+            y: (pt.y - bounds.top) + margin,
+            t: tMs,
+          ),
+        );
       }
       if (mlStroke.points.isNotEmpty) {
         ink.strokes.add(mlStroke);
@@ -884,8 +930,10 @@ class HandwritingOcrService {
       }
       double adjusted = c.score;
       final t = c.text;
-      final cleanLower =
-          t.toLowerCase().replaceAll(RegExp(r'^[^\w]+|[^\w]+$'), '');
+      final cleanLower = t.toLowerCase().replaceAll(
+            RegExp(r'^[^\w]+|[^\w]+$'),
+            '',
+          );
       final looksStructuredOrTechnical =
           RegExp(r'[0-9_=+*/^()<>\\]').hasMatch(t) ||
               (t.length >= 2 &&
@@ -1025,10 +1073,7 @@ class HandwritingOcrService {
     }
 
     final snapshot = List<Stroke>.of(page.strokes);
-    final result = await recognizeStrokeSubset(
-      snapshot,
-      tempKey: page.id,
-    );
+    final result = await recognizeStrokeSubset(snapshot, tempKey: page.id);
     // An edit or deletion during recognition must not republish stale text.
     if (!notebook.pages.contains(page) ||
         !listEquals(snapshot, page.strokes) ||
@@ -1038,12 +1083,16 @@ class HandwritingOcrService {
                 .where((t) => t.isNotEmpty)
                 .join('\n')) {
       return const OcrPageResult(
-          fullText: '', blocks: [], strokesBounds: Rect.zero);
+        fullText: '',
+        blocks: [],
+        strokesBounds: Rect.zero,
+      );
     }
 
-    page.searchableText = [result.fullText, existingBlocksText]
-        .where((s) => s.isNotEmpty)
-        .join('\n');
+    page.searchableText = [
+      result.fullText,
+      existingBlocksText,
+    ].where((s) => s.isNotEmpty).join('\n');
     await NotebookSearchService.instance.indexPage(notebook, page);
     return result;
   }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
@@ -16,6 +17,14 @@ import '../engine/stroke_tessellator.dart';
 import '../models/notebook_models.dart';
 import '../perf/inkwell_perf_monitor.dart';
 import '../services/handwriting_ocr_service.dart';
+import '../services/live_ocr_review.dart';
+
+typedef LiveOcrRecognizer = Future<OcrPageResult?> Function(
+  OcrRequestToken token,
+  List<Stroke> strokes,
+  double debounceMs,
+  String? preContext,
+);
 
 enum CanvasToolMode {
   pen,
@@ -75,6 +84,9 @@ class InfiniteNoteCanvas extends StatefulWidget {
   final DrawingInputMode inputMode;
   final double simulatedTiltDegrees;
   final bool autoConvertToFont;
+
+  /// Optional recognition adapter for platform integration and deterministic tests.
+  final LiveOcrRecognizer? liveOcrRecognizer;
   final bool beautifyHandwriting;
   final bool eraseHighlighterOnly;
   final String activeFontFamily;
@@ -116,6 +128,7 @@ class InfiniteNoteCanvas extends StatefulWidget {
     required this.inputMode,
     required this.simulatedTiltDegrees,
     this.autoConvertToFont = false,
+    this.liveOcrRecognizer,
     this.beautifyHandwriting = false,
     this.eraseHighlighterOnly = false,
     this.activeFontFamily = 'Caveat',
@@ -177,26 +190,30 @@ class _CanvasHistoryEntry {
         removedSticker = null,
         snapshotStrokes = List<Stroke>.from(strokes),
         snapshotTexts = textBlocks
-            .map((b) => TextNoteBlock(
-                  id: b.id,
-                  text: b.text,
-                  x: b.x,
-                  y: b.y,
-                  fontFamily: b.fontFamily,
-                  fontSize: b.fontSize,
-                  colorHex: b.colorHex,
-                  textAlign: b.textAlign,
-                  listType: b.listType,
-                ))
+            .map(
+              (b) => TextNoteBlock(
+                id: b.id,
+                text: b.text,
+                x: b.x,
+                y: b.y,
+                fontFamily: b.fontFamily,
+                fontSize: b.fontSize,
+                colorHex: b.colorHex,
+                textAlign: b.textAlign,
+                listType: b.listType,
+              ),
+            )
             .toList(),
         snapshotStickers = stickers
-            .map((s) => StickerItem(
-                  id: s.id,
-                  content: s.content,
-                  x: s.x,
-                  y: s.y,
-                  size: s.size,
-                ))
+            .map(
+              (s) => StickerItem(
+                id: s.id,
+                content: s.content,
+                x: s.x,
+                y: s.y,
+                size: s.size,
+              ),
+            )
             .toList();
 }
 
@@ -305,6 +322,32 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   bool _isAutoConverting = false;
   int _ocrRevision = 0;
   double _lastAutoConvertDebounceMs = 0;
+  static const int _maxLivePendingStrokes = 96;
+  static const int _maxLiveDrafts = 8;
+  final ValueNotifier<List<LiveOcrDraft>> _liveOcrDrafts = ValueNotifier(
+    const [],
+  );
+  final ValueNotifier<bool> _liveOcrWorking = ValueNotifier(false);
+  bool get _liveModelReady =>
+      widget.liveOcrRecognizer != null ||
+      HandwritingOcrService.instance.digitalInkReady.value;
+
+  void _onOcrModelReady() {
+    if (!mounted ||
+        !widget.autoConvertToFont ||
+        !_liveModelReady ||
+        _pendingAutoConvertIds.isEmpty) return;
+    _autoConvertTimer?.cancel();
+    _lastAutoConvertDebounceMs = 350;
+    _autoConvertTimer = Timer(
+      const Duration(milliseconds: 350),
+      _runAutoConvert,
+    );
+  }
+
+  void _clearLiveOcrDrafts() {
+    if (_liveOcrDrafts.value.isNotEmpty) _liveOcrDrafts.value = const [];
+  }
 
   bool get canUndo => _undoStack.isNotEmpty;
   bool get canRedo => _redoStack.isNotEmpty;
@@ -347,6 +390,9 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   void initState() {
     super.initState();
     _touchFilter.inputMode = widget.inputMode;
+    HandwritingOcrService.instance.digitalInkReady.addListener(
+      _onOcrModelReady,
+    );
     _tileCache = StrokeTileCache(rasterize: _rasterizeTile);
     _panInertiaCtrl = AnimationController.unbounded(vsync: this)
       ..addListener(_onInertiaTick);
@@ -359,6 +405,11 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   @override
   void dispose() {
     _autoConvertTimer?.cancel();
+    HandwritingOcrService.instance.digitalInkReady.removeListener(
+      _onOcrModelReady,
+    );
+    _liveOcrDrafts.dispose();
+    _liveOcrWorking.dispose();
     _ocrRevision++;
     HandwritingOcrService.instance.invalidatePendingProvisional(
       pageId: widget.page.id,
@@ -396,6 +447,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         (oldWidget.autoConvertToFont && !widget.autoConvertToFont)) {
       _autoConvertTimer?.cancel();
       _pendingAutoConvertIds.clear();
+      _clearLiveOcrDrafts();
       _ocrRevision++;
       HandwritingOcrService.instance.invalidatePendingProvisional(
         pageId: oldWidget.page.id,
@@ -423,8 +475,9 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
 
   Future<void> _loadGrainShader() async {
     try {
-      final program =
-          await ui.FragmentProgram.fromAsset('shaders/paper_grain.frag');
+      final program = await ui.FragmentProgram.fromAsset(
+        'shaders/paper_grain.frag',
+      );
       if (mounted) {
         setState(() {
           _grainShader = program.fragmentShader();
@@ -648,21 +701,24 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         final request = Object();
         _pendingTiles[key] = request;
         scheduled++;
-        _tileCache.getTile(key).then((image) {
-          if (!mounted || !identical(_pendingTiles[key], request)) return;
-          _pendingTiles.remove(key);
-          _frameState.notifyFrame();
-          if (image == null &&
-              key.pageId == widget.page.id &&
-              key.zoomBucket == _zoomBucket) {
-            _ensureTiles(_visibleWorld());
-          }
-        }, onError: (Object error, StackTrace stack) {
-          if (identical(_pendingTiles[key], request)) {
+        _tileCache.getTile(key).then(
+          (image) {
+            if (!mounted || !identical(_pendingTiles[key], request)) return;
             _pendingTiles.remove(key);
-          }
-          debugPrint('Tile rasterization failed: $error');
-        });
+            _frameState.notifyFrame();
+            if (image == null &&
+                key.pageId == widget.page.id &&
+                key.zoomBucket == _zoomBucket) {
+              _ensureTiles(_visibleWorld());
+            }
+          },
+          onError: (Object error, StackTrace stack) {
+            if (identical(_pendingTiles[key], request)) {
+              _pendingTiles.remove(key);
+            }
+            debugPrint('Tile rasterization failed: $error');
+          },
+        );
       }
       if (scheduled > 16) break;
     }
@@ -677,11 +733,13 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   }
 
   void _pushUndoSnapshot() {
-    _pushDeltaUndo(_CanvasHistoryEntry.snapshot(
-      strokes: widget.page.strokes,
-      textBlocks: widget.page.textBlocks,
-      stickers: widget.page.stickers,
-    ));
+    _pushDeltaUndo(
+      _CanvasHistoryEntry.snapshot(
+        strokes: widget.page.strokes,
+        textBlocks: widget.page.textBlocks,
+        stickers: widget.page.stickers,
+      ),
+    );
   }
 
   void undo() {
@@ -689,6 +747,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     final sw = Stopwatch()..start();
     _autoConvertTimer?.cancel();
     _pendingAutoConvertIds.clear();
+    _clearLiveOcrDrafts();
     _ocrRevision++;
     HandwritingOcrService.instance.invalidatePendingProvisional(
       pageId: widget.page.id,
@@ -696,11 +755,13 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     clearSelection();
     final entry = _undoStack.removeLast();
     if (entry.isSnapshot) {
-      _redoStack.add(_CanvasHistoryEntry.snapshot(
-        strokes: widget.page.strokes,
-        textBlocks: widget.page.textBlocks,
-        stickers: widget.page.stickers,
-      ));
+      _redoStack.add(
+        _CanvasHistoryEntry.snapshot(
+          strokes: widget.page.strokes,
+          textBlocks: widget.page.textBlocks,
+          stickers: widget.page.stickers,
+        ),
+      );
       widget.page.strokes = entry.snapshotStrokes!;
       widget.page.textBlocks = entry.snapshotTexts!;
       widget.page.stickers = entry.snapshotStickers!;
@@ -721,8 +782,9 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         _markDirty(s.bounds);
       }
       if (entry.addedSticker != null) {
-        widget.page.stickers
-            .removeWhere((st) => st.id == entry.addedSticker!.id);
+        widget.page.stickers.removeWhere(
+          (st) => st.id == entry.addedSticker!.id,
+        );
         _overlayRevision++;
       }
       if (entry.removedSticker != null) {
@@ -740,8 +802,10 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       _frameState.notifyFrame();
     }
     sw.stop();
-    InkwellPerfMonitor.instance
-        .recordMeasure('undo', sw.elapsedMicroseconds / 1000.0);
+    InkwellPerfMonitor.instance.recordMeasure(
+      'undo',
+      sw.elapsedMicroseconds / 1000.0,
+    );
     widget.onHistoryChanged();
     setState(() {});
   }
@@ -751,6 +815,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     final sw = Stopwatch()..start();
     _autoConvertTimer?.cancel();
     _pendingAutoConvertIds.clear();
+    _clearLiveOcrDrafts();
     _ocrRevision++;
     HandwritingOcrService.instance.invalidatePendingProvisional(
       pageId: widget.page.id,
@@ -758,11 +823,13 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     clearSelection();
     final entry = _redoStack.removeLast();
     if (entry.isSnapshot) {
-      _undoStack.add(_CanvasHistoryEntry.snapshot(
-        strokes: widget.page.strokes,
-        textBlocks: widget.page.textBlocks,
-        stickers: widget.page.stickers,
-      ));
+      _undoStack.add(
+        _CanvasHistoryEntry.snapshot(
+          strokes: widget.page.strokes,
+          textBlocks: widget.page.textBlocks,
+          stickers: widget.page.stickers,
+        ),
+      );
       widget.page.strokes = entry.snapshotStrokes!;
       widget.page.textBlocks = entry.snapshotTexts!;
       widget.page.stickers = entry.snapshotStickers!;
@@ -783,8 +850,9 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         _markDirty(s.bounds);
       }
       if (entry.removedSticker != null) {
-        widget.page.stickers
-            .removeWhere((st) => st.id == entry.removedSticker!.id);
+        widget.page.stickers.removeWhere(
+          (st) => st.id == entry.removedSticker!.id,
+        );
         _overlayRevision++;
       }
       if (entry.addedSticker != null) {
@@ -792,8 +860,9 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         _overlayRevision++;
       }
       if (entry.removedText != null) {
-        widget.page.textBlocks
-            .removeWhere((b) => b.id == entry.removedText!.id);
+        widget.page.textBlocks.removeWhere(
+          (b) => b.id == entry.removedText!.id,
+        );
         _overlayRevision++;
       }
       if (entry.addedText != null) {
@@ -803,8 +872,10 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       _frameState.notifyFrame();
     }
     sw.stop();
-    InkwellPerfMonitor.instance
-        .recordMeasure('redo', sw.elapsedMicroseconds / 1000.0);
+    InkwellPerfMonitor.instance.recordMeasure(
+      'redo',
+      sw.elapsedMicroseconds / 1000.0,
+    );
     widget.onHistoryChanged();
     setState(() {});
   }
@@ -815,13 +886,16 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   }) {
     _autoConvertTimer?.cancel();
     _pendingAutoConvertIds.clear();
+    _clearLiveOcrDrafts();
     _ocrRevision++;
-    HandwritingOcrService.instance
-        .invalidatePendingProvisional(pageId: widget.page.id);
+    HandwritingOcrService.instance.invalidatePendingProvisional(
+      pageId: widget.page.id,
+    );
     _pushUndoSnapshot();
     if (replaceStrokeIds.isNotEmpty) {
-      widget.page.strokes
-          .removeWhere((stroke) => replaceStrokeIds.contains(stroke.id));
+      widget.page.strokes.removeWhere(
+        (stroke) => replaceStrokeIds.contains(stroke.id),
+      );
       _rebuildIndex();
     }
     widget.page.textBlocks.addAll(blocks);
@@ -849,6 +923,11 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     }
     _autoConvertTimer?.cancel();
     _pendingAutoConvertIds.clear();
+    _clearLiveOcrDrafts();
+    _ocrRevision++;
+    HandwritingOcrService.instance.invalidatePendingProvisional(
+      pageId: widget.page.id,
+    );
     clearSelection();
     _pushUndoSnapshot();
     widget.page.strokes = [];
@@ -937,19 +1016,25 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     if (!hasSelection) return;
     _clipboardStrokes
       ..clear()
-      ..addAll(widget.page.strokes
-          .where((s) => _selectedStrokeIds.contains(s.id))
-          .map((s) => s.cloneWithNewId(s.id)));
+      ..addAll(
+        widget.page.strokes
+            .where((s) => _selectedStrokeIds.contains(s.id))
+            .map((s) => s.cloneWithNewId(s.id)),
+      );
     _clipboardTexts
       ..clear()
-      ..addAll(widget.page.textBlocks
-          .where((b) => _selectedTextIds.contains(b.id))
-          .map((b) => b.cloneWithNewId(b.id)));
+      ..addAll(
+        widget.page.textBlocks
+            .where((b) => _selectedTextIds.contains(b.id))
+            .map((b) => b.cloneWithNewId(b.id)),
+      );
     _clipboardStickers
       ..clear()
-      ..addAll(widget.page.stickers
-          .where((st) => _selectedStickerIds.contains(st.id))
-          .map((st) => st.cloneWithNewId(st.id)));
+      ..addAll(
+        widget.page.stickers
+            .where((st) => _selectedStickerIds.contains(st.id))
+            .map((st) => st.cloneWithNewId(st.id)),
+      );
   }
 
   void cutSelection() {
@@ -1045,14 +1130,16 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       final updated = Stroke(
         id: s.id,
         points: s.points
-            .map((p) => StrokePoint(
-                  x: center.dx + (p.x - center.dx) * factor,
-                  y: center.dy + (p.y - center.dy) * factor,
-                  pressure: p.pressure,
-                  altitude: p.altitude,
-                  azimuth: p.azimuth,
-                  timestamp: p.timestamp,
-                ))
+            .map(
+              (p) => StrokePoint(
+                x: center.dx + (p.x - center.dx) * factor,
+                y: center.dy + (p.y - center.dy) * factor,
+                pressure: p.pressure,
+                altitude: p.altitude,
+                azimuth: p.azimuth,
+                timestamp: p.timestamp,
+              ),
+            )
             .toList(),
         colorHex: s.colorHex,
         lineWidth: (s.lineWidth * factor).clamp(0.5, 48.0),
@@ -1243,8 +1330,9 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     }
     widget.page.strokes.removeWhere((s) => _selectedStrokeIds.contains(s.id));
     widget.page.textBlocks.removeWhere((b) => _selectedTextIds.contains(b.id));
-    widget.page.stickers
-        .removeWhere((st) => _selectedStickerIds.contains(st.id));
+    widget.page.stickers.removeWhere(
+      (st) => _selectedStickerIds.contains(st.id),
+    );
     _overlayRevision++;
     clearSelection();
     widget.onHistoryChanged();
@@ -1274,8 +1362,10 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       return '';
     }
 
-    final recognized =
-        result.matchingBlocks(selectedStrokes, widget.page.strokes);
+    final recognized = result.matchingBlocks(
+      selectedStrokes,
+      widget.page.strokes,
+    );
     final matchedIds =
         recognized.expand((block) => block.sourceStrokeIds).toSet();
     if (matchedIds.isEmpty) return '';
@@ -1293,18 +1383,22 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       for (int i = 0; i < recognized.length; i++) {
         final b = recognized[i];
         final lines = b.text.split('\n').length;
-        final size = ((b.worldRect.height / math.max(lines, 1)) * 0.78)
-            .clamp(18.0, 42.0);
+        final size = ((b.worldRect.height / math.max(lines, 1)) * 0.78).clamp(
+          18.0,
+          42.0,
+        );
         final id = 'lasso_${DateTime.now().microsecondsSinceEpoch}_$i';
-        widget.page.textBlocks.add(TextNoteBlock(
-          id: id,
-          text: b.text,
-          x: b.worldRect.left,
-          y: b.worldRect.top,
-          fontFamily: fontFamily,
-          fontSize: size,
-          colorHex: colorHex,
-        ));
+        widget.page.textBlocks.add(
+          TextNoteBlock(
+            id: id,
+            text: b.text,
+            x: b.worldRect.left,
+            y: b.worldRect.top,
+            fontFamily: fontFamily,
+            fontSize: size,
+            colorHex: colorHex,
+          ),
+        );
         newIds.add(id);
       }
     }
@@ -1361,8 +1455,10 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     // Interactive ruler hit test in screen space
     if (_hitTestRuler(event.localPosition)) {
       if (_rulerCenter == Offset.zero) {
-        _rulerCenter =
-            Offset(_screenSize.width * 0.5, _screenSize.height * 0.55);
+        _rulerCenter = Offset(
+          _screenSize.width * 0.5,
+          _screenSize.height * 0.55,
+        );
       }
       final rel = event.localPosition - _rulerCenter;
       final cosA = math.cos(-_rulerAngleRad);
@@ -1592,8 +1688,9 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
 
     SchedulerBinding.instance.addPostFrameCallback((_) {
       latencySw.stop();
-      InkwellPerfMonitor.instance
-          .recordInputToPaintMs(latencySw.elapsedMicroseconds / 1000.0);
+      InkwellPerfMonitor.instance.recordInputToPaintMs(
+        latencySw.elapsedMicroseconds / 1000.0,
+      );
     });
   }
 
@@ -1603,8 +1700,10 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       final delta =
           event.localPosition - (_lastPanScreen ?? event.localPosition);
       if (_lastPanTime != null) {
-        final dt =
-            math.max(now.difference(_lastPanTime!).inMicroseconds / 1e6, 0.004);
+        final dt = math.max(
+          now.difference(_lastPanTime!).inMicroseconds / 1e6,
+          0.004,
+        );
         final instantV = delta / dt;
         _panVelocity = _panVelocity * 0.65 + instantV * 0.35;
       }
@@ -1810,18 +1909,15 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       final a = _activePoints.first.offset;
       final b = _activePoints.last.offset;
       if ((b - a).distance < 12) return;
-      final pts = List.generate(
-        20,
-        (i) {
-          final p = Offset.lerp(a, b, i / 19)!;
-          return StrokePoint(
-            x: p.dx,
-            y: p.dy,
-            pressure: 1.0,
-            timestamp: _activeStrokeTimestamp,
-          );
-        },
-      );
+      final pts = List.generate(20, (i) {
+        final p = Offset.lerp(a, b, i / 19)!;
+        return StrokePoint(
+          x: p.dx,
+          y: p.dy,
+          pressure: 1.0,
+          timestamp: _activeStrokeTimestamp,
+        );
+      });
       _snappedDuringHold = true;
       _activePoints
         ..clear()
@@ -2122,23 +2218,23 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         // Highlighter strokes are annotations, not handwritten text.
         if (!isTinyTap && widget.toolMode != CanvasToolMode.highlighter) {
           _pendingAutoConvertIds.add(stroke.id);
+          if (_pendingAutoConvertIds.length > _maxLivePendingStrokes) {
+            _pendingAutoConvertIds.removeRange(
+              0,
+              _pendingAutoConvertIds.length - _maxLivePendingStrokes,
+            );
+          }
           final isStylus = event.kind == PointerDeviceKind.stylus ||
               event.kind == PointerDeviceKind.invertedStylus;
-          final ready = HandwritingOcrService.instance.digitalInkReady.value;
-          final int delayMs;
-          if (!ready) {
-            delayMs = 900;
-          } else if (isStylus) {
-            delayMs = 420;
-          } else if (stroke.bounds.width >= 90.0) {
-            delayMs = 520;
-          } else {
-            delayMs = 600;
-          }
+          final int delayMs = isStylus ? 350 : 500;
           _lastAutoConvertDebounceMs = delayMs.toDouble();
           _autoConvertTimer?.cancel();
-          _autoConvertTimer =
-              Timer(Duration(milliseconds: delayMs), _runAutoConvert);
+          if (_liveModelReady) {
+            _autoConvertTimer = Timer(
+              Duration(milliseconds: delayMs),
+              _runAutoConvert,
+            );
+          }
         }
       }
     }
@@ -2181,10 +2277,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       final cosB = math.cos(_rulerAngleRad);
       final sinB = math.sin(_rulerAngleRad);
       final snappedScreen = center +
-          Offset(
-            lx * cosB - snappedLy * sinB,
-            lx * sinB + snappedLy * cosB,
-          );
+          Offset(lx * cosB - snappedLy * sinB, lx * sinB + snappedLy * cosB);
       return _screenToWorld(snappedScreen);
     }
     return worldPos;
@@ -2208,10 +2301,12 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         for (int i = 0; i <= 28; i++) {
           final t = i / 28;
           final omt = 1.0 - t;
-          pts.add(Offset(
-            omt * omt * start.dx + 2 * omt * t * ctrl.dx + t * t * end.dx,
-            omt * omt * start.dy + 2 * omt * t * ctrl.dy + t * t * end.dy,
-          ));
+          pts.add(
+            Offset(
+              omt * omt * start.dx + 2 * omt * t * ctrl.dx + t * t * end.dx,
+              omt * omt * start.dy + 2 * omt * t * ctrl.dy + t * t * end.dy,
+            ),
+          );
         }
         break;
       case CanvasShapeType.rectangle:
@@ -2236,8 +2331,9 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         final ry = math.max(r.height / 2, 2.0);
         for (int i = 0; i <= 48; i++) {
           final a = (i / 48) * 2 * math.pi;
-          pts.add(Offset(
-              center.dx + math.cos(a) * rx, center.dy + math.sin(a) * ry));
+          pts.add(
+            Offset(center.dx + math.cos(a) * rx, center.dy + math.sin(a) * ry),
+          );
         }
         break;
       case CanvasShapeType.triangle:
@@ -2277,8 +2373,12 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
         for (int i = 0; i <= 10; i++) {
           final rad = (i % 2 == 0) ? outerR : innerR;
           final a = -math.pi / 2 + (i / 10) * 2 * math.pi;
-          verts.add(Offset(
-              center.dx + math.cos(a) * rad, center.dy + math.sin(a) * rad));
+          verts.add(
+            Offset(
+              center.dx + math.cos(a) * rad,
+              center.dy + math.sin(a) * rad,
+            ),
+          );
         }
         for (int s = 0; s < verts.length - 1; s++) {
           for (int k = 0; k <= 5; k++) {
@@ -2331,12 +2431,10 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     return Stroke(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
       points: pts
-          .map((o) => StrokePoint(
-                x: o.dx,
-                y: o.dy,
-                pressure: 1.0,
-                timestamp: nowSec,
-              ))
+          .map(
+            (o) =>
+                StrokePoint(x: o.dx, y: o.dy, pressure: 1.0, timestamp: nowSec),
+          )
           .toList(),
       colorHex: widget.selectedColorHex,
       lineWidth: widget.lineWidth,
@@ -2358,8 +2456,12 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
 
   StickerItem? _hitTestSticker(Offset worldPos) {
     for (final s in widget.page.stickers.reversed) {
-      final r = Rect.fromLTWH(s.x, s.y, s.size * 1.2, s.size * 1.2)
-          .inflate(10 / _zoom);
+      final r = Rect.fromLTWH(
+        s.x,
+        s.y,
+        s.size * 1.2,
+        s.size * 1.2,
+      ).inflate(10 / _zoom);
       if (r.contains(worldPos)) return s;
     }
     return null;
@@ -2375,8 +2477,12 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
 
   CanvasImageItem? _hitTestCanvasImage(Offset worldPos) {
     for (final img in widget.page.images.reversed) {
-      final r =
-          Rect.fromLTWH(img.x, img.y, img.width, img.height).inflate(6 / _zoom);
+      final r = Rect.fromLTWH(
+        img.x,
+        img.y,
+        img.width,
+        img.height,
+      ).inflate(6 / _zoom);
       if (r.contains(worldPos)) return img;
     }
     return null;
@@ -2486,9 +2592,11 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
   }
 
   Future<void> _runAutoConvert() async {
-    if (_isAutoConverting || _isDrawingLiveStroke || _currentStroke != null) {
-      return;
-    }
+    if (!widget.autoConvertToFont ||
+        !_liveModelReady ||
+        _isAutoConverting ||
+        _isDrawingLiveStroke ||
+        _currentStroke != null) return;
     if (_pendingAutoConvertIds.isEmpty) return;
 
     final startPageId = widget.page.id;
@@ -2499,142 +2607,273 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
     final pendingIds = Set<String>.from(_pendingAutoConvertIds);
     final pendingStrokes =
         widget.page.strokes.where((s) => pendingIds.contains(s.id)).toList();
-    if (pendingStrokes.isEmpty) {
-      _pendingAutoConvertIds.clear();
-      return;
-    }
-
     _pendingAutoConvertIds.clear();
+    if (pendingStrokes.isEmpty) return;
+
     _isAutoConverting = true;
+    _liveOcrWorking.value = true;
     try {
       final preContext = widget.page.textBlocks.isNotEmpty
           ? widget.page.textBlocks.last.text
           : null;
-      final result = await HandwritingOcrService.instance.recognizeCoordinated(
-        token: token,
-        strokesSnapshot: List<Stroke>.from(pendingStrokes),
-        debounceMs: _lastAutoConvertDebounceMs,
-        preContext: preContext,
-      );
+      final adapter = widget.liveOcrRecognizer;
+      final result = adapter != null
+          ? await adapter(
+              token,
+              pendingStrokes,
+              _lastAutoConvertDebounceMs,
+              preContext,
+            )
+          : await HandwritingOcrService.instance
+              .recognizeIncrementalProvisional(
+              token: token,
+              strokesSnapshot: pendingStrokes,
+              debounceMs: _lastAutoConvertDebounceMs,
+              preContext: preContext,
+            );
       if (!mounted ||
           result == null ||
-          result.fullText.isEmpty ||
+          result.fullText.trim().isEmpty ||
           widget.page.id != startPageId ||
-          _ocrRevision != token.revision) {
-        return;
-      }
+          _ocrRevision != token.revision) return;
 
-      // A raster prediction or a bounding box cannot establish which ink was
-      // recognized. Only replace unchanged, explicitly attributed clusters.
-      final recognized =
-          result.matchingBlocks(pendingStrokes, widget.page.strokes);
-      final matchedStrokeIds =
-          recognized.expand((block) => block.sourceStrokeIds).toSet();
-      if (matchedStrokeIds.isEmpty) {
-        // Fallback: do not drop ink if no recognized block overlaps any stroke.
-        return;
-      }
-
-      _pushUndoSnapshot();
-      for (final id in matchedStrokeIds) {
-        _spatialIndex.remove(id);
-      }
-      widget.page.strokes.removeWhere((s) => matchedStrokeIds.contains(s.id));
-      _markDirty(result.strokesBounds);
-
-      final colorHex = pendingStrokes.last.colorHex;
-      for (int i = 0; i < recognized.length; i++) {
-        final b = recognized[i];
-        final lines = b.text.split('\n').length;
-        final rawSize = ((b.worldRect.height / math.max(lines, 1)) * 0.78)
-            .clamp(18.0, 42.0);
-        _insertOrMergeAutoTextBlock(
-          text: b.text,
-          worldRect: b.worldRect,
-          rawFontSize: rawSize,
-          colorHex: colorHex,
-          suffix: i,
-        );
-      }
-
-      _overlayRevision++;
-      widget.onHistoryChanged();
-      setState(() {});
+      final draft = LiveOcrDraft(
+        pageId: startPageId,
+        snapshot: pendingStrokes,
+        result: result,
+      );
+      if (!draft.isCurrent(widget.page)) return;
+      final drafts = [
+        ..._liveOcrDrafts.value.where((d) => d.isCurrent(widget.page)),
+        draft,
+      ];
+      // Old proposals may be discarded, but their original ink is never lost.
+      _liveOcrDrafts.value = List.unmodifiable(
+        drafts.skip(math.max(0, drafts.length - _maxLiveDrafts)),
+      );
     } catch (error) {
-      // OCR is optional; retain ink on native or model failures.
-      debugPrint('Automatic handwriting recognition failed: $error');
+      debugPrint('Live handwriting recognition failed: $error');
     } finally {
       _isAutoConverting = false;
-      if (mounted &&
-          _pendingAutoConvertIds.isNotEmpty &&
-          !_isDrawingLiveStroke &&
-          _currentStroke == null) {
-        _autoConvertTimer?.cancel();
-        _lastAutoConvertDebounceMs = 120;
-        _autoConvertTimer =
-            Timer(const Duration(milliseconds: 120), _runAutoConvert);
+      if (mounted) {
+        _liveOcrWorking.value = false;
+        if (_liveModelReady &&
+            widget.autoConvertToFont &&
+            _pendingAutoConvertIds.isNotEmpty &&
+            !_isDrawingLiveStroke &&
+            _currentStroke == null) {
+          _autoConvertTimer?.cancel();
+          _lastAutoConvertDebounceMs = 350;
+          _autoConvertTimer = Timer(
+            const Duration(milliseconds: 350),
+            _runAutoConvert,
+          );
+        }
       }
     }
   }
 
-  void _insertOrMergeAutoTextBlock({
-    required String text,
-    required Rect worldRect,
-    required double rawFontSize,
-    required String colorHex,
-    required int suffix,
-  }) {
-    final clean = text.trim();
-    if (clean.isEmpty) return;
+  void _dismissLiveDraft(LiveOcrDraft draft) {
+    _liveOcrDrafts.value = List.unmodifiable(
+      _liveOcrDrafts.value.where((d) => !identical(d, draft)),
+    );
+  }
 
-    // Quantize font size into clean typographic tiers so words on a line match.
-    final double snappedSize;
-    if (rawFontSize < 22.0) {
-      snappedSize = 20.0;
-    } else if (rawFontSize < 27.0) {
-      snappedSize = 24.0;
-    } else if (rawFontSize < 32.0) {
-      snappedSize = 28.0;
-    } else {
-      snappedSize = 34.0;
+  Future<void> _reviewLiveDraft(LiveOcrDraft draft) async {
+    if (!draft.isCurrent(widget.page)) {
+      _dismissLiveDraft(draft);
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text('The source ink changed. Scan again to review it.'),
+        ),
+      );
+      return;
+    }
+    var text = draft.result.fullText;
+    var replace = false;
+    final canReplace = draft.replacementIds(widget.page).isNotEmpty;
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            title: const Text('Review handwriting'),
+            content: SizedBox(
+              width: 420,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextFormField(
+                      initialValue: text,
+                      minLines: 2,
+                      maxLines: 6,
+                      decoration: const InputDecoration(
+                        labelText: 'Recognized text',
+                      ),
+                      onChanged: (value) => setDialogState(() => text = value),
+                    ),
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Replace recognized ink'),
+                      subtitle: const Text(
+                        'Off keeps the original handwriting.',
+                      ),
+                      value: replace,
+                      onChanged: canReplace
+                          ? (value) =>
+                              setDialogState(() => replace = value ?? false)
+                          : null,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: text.trim().isEmpty
+                    ? null
+                    : () => Navigator.pop(dialogContext, true),
+                child: const Text('Apply text'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (!mounted ||
+        accepted != true ||
+        !widget.autoConvertToFont ||
+        !_liveOcrDrafts.value.contains(draft)) return;
+    final ids = draft.replacementIds(widget.page);
+    if (!draft.isCurrent(widget.page) || (replace && ids.isEmpty)) {
+      _dismissLiveDraft(draft);
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text('The source ink changed. No handwriting was removed.'),
+        ),
+      );
+      return;
     }
 
-    // Snap vertical baseline to ruled/grid paper spacing when enabled.
-    double snappedY = worldRect.top;
-    final paper = widget.page.paperConfig;
-    if (paper.style != PaperStyle.blank && paper.spacing >= 12.0) {
-      final step = paper.spacing;
-      final nearestLine = (snappedY / step).round() * step;
-      if ((snappedY - nearestLine).abs() <= step * 0.45) {
-        snappedY = nearestLine;
-      }
+    final bounds = draft.result.strokesBounds;
+    final first = draft.snapshot.first;
+    final size = (bounds.height * 0.78).clamp(18.0, 34.0);
+    _pushUndoSnapshot();
+    if (replace) {
+      widget.page.strokes.removeWhere((stroke) => ids.contains(stroke.id));
+      _rebuildIndex();
     }
+    widget.page.textBlocks.add(
+      TextNoteBlock(
+        id: 'live_ocr_' + DateTime.now().microsecondsSinceEpoch.toString(),
+        text: text.trim(),
+        x: bounds.left,
+        y: replace ? bounds.top : bounds.bottom + 12,
+        fontFamily: widget.activeFontFamily,
+        fontSize: size,
+        colorHex: first.colorHex,
+      ),
+    );
+    _overlayRevision++;
+    _dismissLiveDraft(draft);
+    widget.onHistoryChanged();
+    setState(() {});
+  }
 
-    // Merge consecutive words on the same horizontal line into one unified block.
-    if (!clean.contains('\n')) {
-      for (final existing in widget.page.textBlocks.reversed) {
-        if (existing.fontFamily != widget.activeFontFamily) continue;
-        if (existing.text.contains('\n')) continue;
-        final lineTol = math.max(existing.fontSize * 0.75, 22.0);
-        if ((existing.y - snappedY).abs() > lineTol) continue;
-        final existingBounds = _approxTextBounds(existing);
-        final gapX = worldRect.left - existingBounds.right;
-        if (gapX >= -16.0 && gapX <= 180.0) {
-          existing.text = '${existing.text} $clean';
-          return;
-        }
-      }
-    }
-
-    widget.page.textBlocks.add(TextNoteBlock(
-      id: 'auto_${DateTime.now().microsecondsSinceEpoch}_$suffix',
-      text: clean,
-      x: worldRect.left,
-      y: snappedY,
-      fontFamily: widget.activeFontFamily,
-      fontSize: snappedSize,
-      colorHex: colorHex,
-    ));
+  Widget _buildLiveOcrReview() {
+    return ValueListenableBuilder<List<LiveOcrDraft>>(
+      valueListenable: _liveOcrDrafts,
+      builder: (context, drafts, _) => ValueListenableBuilder<bool>(
+        valueListenable: _liveOcrWorking,
+        builder: (context, working, _) {
+          if (drafts.isEmpty) {
+            if (!working) {
+              if (widget.liveOcrRecognizer != null)
+                return const SizedBox.shrink();
+              final service = HandwritingOcrService.instance;
+              return ValueListenableBuilder<OcrModelState>(
+                valueListenable: service.modelState,
+                builder: (context, state, _) {
+                  if (state == OcrModelState.ready)
+                    return const SizedBox.shrink();
+                  final retry = state == OcrModelState.error ||
+                      state == OcrModelState.unavailable;
+                  return Material(
+                    elevation: 2,
+                    borderRadius: BorderRadius.circular(12),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Flexible(
+                            child: Text(retry
+                                ? 'OCR model unavailable. Ink is kept.'
+                                : 'Preparing handwriting model. Ink is kept.')),
+                        if (retry)
+                          TextButton(
+                              onPressed: () async {
+                                await service.retryModelDownload();
+                              },
+                              child: const Text('Retry')),
+                      ]),
+                    ),
+                  );
+                },
+              );
+            }
+            return const Material(
+              elevation: 2,
+              borderRadius: BorderRadius.all(Radius.circular(12)),
+              child: Padding(
+                padding: EdgeInsets.all(10),
+                child: Text('Recognizing handwriting...'),
+              ),
+            );
+          }
+          final draft = drafts.first;
+          return Material(
+            elevation: 3,
+            borderRadius: BorderRadius.circular(12),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        draft.result.fullText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => _reviewLiveDraft(draft),
+                      child: Text(
+                        drafts.length > 1
+                            ? 'Review (${drafts.length})'
+                            : 'Review',
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Dismiss recognition',
+                      onPressed: () => _dismissLiveDraft(draft),
+                      icon: const Icon(Icons.close, size: 18),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   void _applyEraser(Offset worldPos) {
@@ -2651,12 +2890,17 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
           : rawHits;
       final hitText = !widget.eraseHighlighterOnly &&
           widget.page.textBlocks.any(
-              (b) => _approxTextBounds(b).inflate(radius).contains(worldPos));
+            (b) => _approxTextBounds(b).inflate(radius).contains(worldPos),
+          );
       final hitSticker = !widget.eraseHighlighterOnly &&
-          widget.page.stickers.any((s) =>
-              Rect.fromLTWH(s.x, s.y, s.size * 1.2, s.size * 1.2)
-                  .inflate(radius)
-                  .contains(worldPos));
+          widget.page.stickers.any(
+            (s) => Rect.fromLTWH(
+              s.x,
+              s.y,
+              s.size * 1.2,
+              s.size * 1.2,
+            ).inflate(radius).contains(worldPos),
+          );
 
       if (hitIds.isEmpty && !hitText && !hitSticker) return;
 
@@ -2677,14 +2921,19 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       }
       if (hitText) {
         widget.page.textBlocks.removeWhere(
-            (b) => _approxTextBounds(b).inflate(radius).contains(worldPos));
+          (b) => _approxTextBounds(b).inflate(radius).contains(worldPos),
+        );
         _overlayRevision++;
       }
       if (hitSticker) {
-        widget.page.stickers.removeWhere((s) =>
-            Rect.fromLTWH(s.x, s.y, s.size * 1.2, s.size * 1.2)
-                .inflate(radius)
-                .contains(worldPos));
+        widget.page.stickers.removeWhere(
+          (s) => Rect.fromLTWH(
+            s.x,
+            s.y,
+            s.size * 1.2,
+            s.size * 1.2,
+          ).inflate(radius).contains(worldPos),
+        );
         _overlayRevision++;
       }
       _frameState.notifyFrame();
@@ -2755,8 +3004,14 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
       dirty = dirty.expandToInclude(stroke.bounds);
     }
     widget.page.strokes = updated;
-    _markDirty(dirty.inflate(changed.fold<double>(
-        0, (width, stroke) => math.max(width, stroke.lineWidth * 2))));
+    _markDirty(
+      dirty.inflate(
+        changed.fold<double>(
+          0,
+          (width, stroke) => math.max(width, stroke.lineWidth * 2),
+        ),
+      ),
+    );
     _frameState.notifyFrame();
     widget.onHistoryChanged();
   }
@@ -2812,7 +3067,8 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
             filled,
             Paint()
               ..color = fillColor.withValues(
-                  alpha: (fillColor.a * 0.28).clamp(0.08, 0.9))
+                alpha: (fillColor.a * 0.28).clamp(0.08, 0.9),
+              )
               ..style = PaintingStyle.fill,
           );
           canvas.drawPath(
@@ -2863,7 +3119,7 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
             : widget.lineWidth * 0.5);
     _frameState.hoverBrushRadius = activeHoverRadius;
 
-    return MouseRegion(
+    final drawingSurface = MouseRegion(
       cursor: widget.toolMode == CanvasToolMode.pan
           ? SystemMouseCursors.grab
           : SystemMouseCursors.precise,
@@ -2978,6 +3234,22 @@ class InfiniteNoteCanvasState extends State<InfiniteNoteCanvas>
           ),
         ),
       ),
+    );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        drawingSurface,
+        if (widget.autoConvertToFont)
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: 12,
+            child: Align(
+              alignment: Alignment.bottomCenter,
+              child: _buildLiveOcrReview(),
+            ),
+          ),
+      ],
     );
   }
 }
